@@ -372,6 +372,9 @@ public class XiaomiSupport extends AbstractBluetoothDeviceSupport {
         if (fwHelper.isFirmware()) {
             systemService.installFirmware(fwHelper);
         } else if (fwHelper.isWatchface()) {
+            if (nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.services.XiaomiNfcRelayBridge.RELAY_WATCHFACE_ID.equals(fwHelper.getId())) {
+                rpkService.stopNfcRelayDaemonForUpgrade();
+            }
             watchfaceService.installWatchface(fwHelper);
         }else if (fwHelper.isRpk()) {
             rpkService.installRpk(fwHelper);

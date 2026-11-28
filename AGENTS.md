@@ -3,7 +3,7 @@
 本文件和 `docs/` 随个人分支提交到 GitHub `personal`,不进入给上游的 PR。
 
 ## Goal
-- 让 K70 上的复旦大学联名交通卡通过 S4 使用：用户最新决定优先蓝牙代理（S4 NFC主机前端→Classic SPP→手机），A真实迁移暂停。2026-11-27 已升级为**后台常驻直连 SPP 守护架构（v3，免开手表快应用、免文件轮询）**：K70 `local.meta.esenfc` `0.6.1/code8`（空闲自动释放 `eSE1` 通道，避免阻断手机自身刷卡）+ Gadgetbridge `2026.11.25/code280`（保留 `2026.11.23` 保持清醒原生闹钟提醒，新增持久化元数据刷卡追踪 `s4-nfc-relay.log` 与 `S4CTL:RF` 预唤醒）+ Watch S4 `host-daemon-relay.elf` 表盘 `362991121`（5 条 AID + NXP `0xE1` 息屏/锁屏电源状态位，重连/重启后自动装载并切回日常表盘「昼与夜」`120917345464`）。K70 桌上 13.56MHz 真实射频 3-APDU 端到端实测通过；复旦校内门禁首轮排查已定位并修复 K70 `eSE1` BasicChannel 常驻占用导致手机自身报「M1卡禁用」的问题，手表端待结合 `s4-nfc-relay.log` 现场逐条 APDU 复测验收。保护原卡、余额、校园绑定和配对，白名单限制交通联合/上海/PPSE/PSE AID 与 Gadgetbridge 证书。
+- 让 K70 上的复旦大学联名交通卡通过 S4 使用：用户最新决定优先蓝牙代理（S4 NFC主机前端→Classic SPP→手机），A真实迁移暂停。2026-11-28 已在复旦校内门禁首次真实刷过全部 5 条加密认证指令（`00A404`→`00B095`→`00B096`→`0084`→`0088` 全部 `9000`），并针对连续贴卡首包冷启耗时（`eSE1` 131–198 ms + BT Sniff ~200 ms）升级至**后台常驻直连 SPP v4 双预唤醒架构**：K70 `local.meta.esenfc` `0.6.2/code9`（空闲零占用保证手机一直可刷，新增 `RELAY_PREWARM` 提前开通道 1.2s 自动释放）+ Gadgetbridge `2026.11.28/code283`（已无损合入 `2026.11.27` 保持清醒睡眠文件探测，支持 `S4CTL:RF` 转发预热、持久化 `s4-nfc-relay.log` 与暂存 `.face` 免重启热升级）+ Watch S4 `host-daemon-relay.elf` v4 表盘 `362991121`（`61 07 01 01` / 首次 `61 05` 触发 `S4CTL:RF` 提前唤醒蓝牙与手机 eSE，并修复 `41 06` 非停机误摘除 HAL 钩子）。保护原卡、余额、校园绑定和配对，白名单限制交通联合/上海/PPSE/PSE AID 与 Gadgetbridge 证书。
 - 在上游 Gadgetbridge(codeberg.org/Freeyourgadget/Gadgetbridge)基础上做个人定制功能.
 - 已做: 设置中可指定 app 使用的时区,并同步到手表.
 - 已做: 小米设备配对时可用 Root 从同一手机上的小米运动健康导入密钥。

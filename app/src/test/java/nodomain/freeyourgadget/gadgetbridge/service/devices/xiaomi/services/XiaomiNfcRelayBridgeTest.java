@@ -399,14 +399,14 @@ public class XiaomiNfcRelayBridgeTest {
     public void persistentTraceRecordsMetadataOnlyAndRfWakePrewarmsBackend() throws Exception {
         final File tempDir = Files.createTempDirectory("s4-relay-trace").toFile();
         final File traceFile = new File(tempDir, XiaomiNfcRelayBridge.TRACE_FILE_NAME);
-        final CountDownLatch openLatch = new CountDownLatch(1);
+        final CountDownLatch prewarmLatch = new CountDownLatch(1);
         final FakeTransport transport = new FakeTransport(2);
+        final int[] prewarmCalls = {0};
         final FakeBackend backend = new FakeBackend() {
             @Override
-            public boolean open() {
-                final boolean ok = super.open();
-                openLatch.countDown();
-                return ok;
+            public void prewarm() {
+                prewarmCalls[0]++;
+                prewarmLatch.countDown();
             }
         };
         backend.nextRapdu = GB.hexStringToByteArray("01020304050607089000");
@@ -414,9 +414,9 @@ public class XiaomiNfcRelayBridgeTest {
         final XiaomiNfcRelayBridge bridge = new XiaomiNfcRelayBridge(
                 transport, backend, traceFile, 512L, 0L, 0L, 0L, 200L);
         try {
-            bridge.handleWatchMessage(XiaomiNfcRelayBridge.RELAY_APP_ID, "S4CTL:RF:59:132224");
-            Assert.assertTrue(openLatch.await(2, TimeUnit.SECONDS));
-            Assert.assertEquals(1, backend.openCalls);
+            bridge.handleWatchMessage(XiaomiNfcRelayBridge.RELAY_APP_ID, "S4CTL:RF:59:132224:1:14");
+            Assert.assertTrue(prewarmLatch.await(2, TimeUnit.SECONDS));
+            Assert.assertEquals(1, prewarmCalls[0]);
 
             bridge.handleWatchMessage(XiaomiNfcRelayBridge.RELAY_APP_ID,
                     "S4Q1:1:10:00a4040008a00000063201010500");
@@ -424,19 +424,103 @@ public class XiaomiNfcRelayBridgeTest {
                     "S4Q1:2:10:805001020b0100000001deadbeefcafe");
 
             Assert.assertTrue(transport.latch.await(2, TimeUnit.SECONDS));
-            final String log = new String(Files.readAllBytes(traceFile.toPath()), StandardCharsets.UTF_8);
-            Assert.assertTrue(log.contains("RF_WAKE S4CTL:RF:59:132224"));
+            String log = "";
+            final long traceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (System.nanoTime() < traceDeadline) {
+                log = new String(Files.readAllBytes(traceFile.toPath()), StandardCharsets.UTF_8);
+                if (log.contains("APDU seq=2 ")) {
+                    break;
+                }
+                Thread.sleep(10);
+            }
+            Assert.assertTrue(log.contains("RF_WAKE S4CTL:RF:59:132224:1:14"));
             Assert.assertTrue(log.contains("APDU seq=1 epoch=10 hdr=00A40400 aid=A000000632010105"));
             Assert.assertTrue(log.contains("APDU seq=2 epoch=10 hdr=80500102 inLen=16 outLen=10 sw=9000"));
             Assert.assertFalse("Must not leak non-SELECT C-APDU payload", log.toLowerCase().contains("deadbeef"));
             Assert.assertFalse("Must not leak R-APDU card payload", log.toLowerCase().contains("0102030405060708"));
 
-            // Trigger rotation past 512-byte cap
+            // Trigger v4 5-field DIAG parsing and rotation past 512-byte cap
             for (int i = 0; i < 12; i++) {
-                bridge.handleWatchMessage(XiaomiNfcRelayBridge.RELAY_APP_ID, "S4CTL:DIAG:225:" + i + ":132224:0");
+                bridge.handleWatchMessage(XiaomiNfcRelayBridge.RELAY_APP_ID, "S4CTL:DIAG:225:" + i + ":132224:0:" + (i + 1));
             }
+            final String rotatedLog = new String(Files.readAllBytes(traceFile.toPath()), StandardCharsets.UTF_8);
+            Assert.assertTrue(rotatedLog.contains("rfFields="));
             final File backup = new File(tempDir, XiaomiNfcRelayBridge.TRACE_FILE_NAME + ".1");
             Assert.assertTrue("Trace file should rotate to .1 when over maxTraceBytes", backup.exists());
+        } finally {
+            bridge.dispose();
+            for (final File f : tempDir.listFiles()) {
+                f.delete();
+            }
+            tempDir.delete();
+        }
+    }
+
+    @Test
+    public void stagedV4FaceUpgradesRunningV3DaemonAndRestoresDailyWatchface() throws Exception {
+        final File tempDir = Files.createTempDirectory("s4-v4-upgrade").toFile();
+        final File traceFile = new File(tempDir, XiaomiNfcRelayBridge.TRACE_FILE_NAME);
+        final File stagedFace = new File(tempDir, XiaomiNfcRelayBridge.STAGED_V4_FACE_NAME);
+        Files.write(stagedFace.toPath(), new byte[]{1, 2, 3, 4});
+
+        final XiaomiNfcRelayBridge[] bridgeRef = new XiaomiNfcRelayBridge[1];
+        final CountDownLatch selftestDone = new CountDownLatch(1);
+        final boolean[] stopped = {false};
+        final boolean[] deleted = {false};
+        final boolean[] installedV4 = {false};
+
+        final FakeTransport transport = new FakeTransport(7) {
+            @Override
+            public boolean deleteWatchfaceAndWait(final String watchfaceId, final long timeoutMs) {
+                Assert.assertEquals(XiaomiNfcRelayBridge.RELAY_WATCHFACE_ID, watchfaceId);
+                Assert.assertTrue("Must stop v3 daemon before deleting face", stopped[0]);
+                deleted[0] = true;
+                return true;
+            }
+
+            @Override
+            public boolean installWatchfaceAndWait(final File faceFile, final long timeoutMs) {
+                Assert.assertEquals(stagedFace, faceFile);
+                Assert.assertTrue("Must delete old face before installing v4", deleted[0]);
+                installedV4[0] = true;
+                return true;
+            }
+
+            @Override
+            public synchronized void sendDirectMessage(final String appId, final byte[] payload) {
+                super.sendDirectMessage(appId, payload);
+                final String msg = new String(payload, StandardCharsets.US_ASCII);
+                if ("S4CTL:PING".equals(msg)) {
+                    bridgeRef[0].handleWatchMessage(appId, "S4CTL:PONG:4:1:1:0");
+                } else if ("S4CTL:DIAG".equals(msg)) {
+                    if (installedV4[0]) {
+                        bridgeRef[0].handleWatchMessage(appId, "S4CTL:DIAG:225:0:0:0:0");
+                    } else {
+                        bridgeRef[0].handleWatchMessage(appId, "S4CTL:DIAG:225:63:132224:1048590");
+                    }
+                } else if ("S4CTL:STOP".equals(msg)) {
+                    stopped[0] = true;
+                    bridgeRef[0].handleWatchMessage(appId, "S4CTL:STOPPED:4:1:1:0");
+                } else if ("S4CTL:SELFTEST".equals(msg)) {
+                    bridgeRef[0].handleWatchMessage(appId, "S4Q1:999901:9999:00a4040008a00000063201010500");
+                } else if (msg.startsWith("S4R1:999901:9999:")) {
+                    bridgeRef[0].handleWatchMessage(appId, "S4CTL:SELFTEST_OK:14:36864:4:1");
+                    selftestDone.countDown();
+                }
+            }
+        };
+        final FakeBackend backend = new FakeBackend();
+        final XiaomiNfcRelayBridge bridge = new XiaomiNfcRelayBridge(
+                transport, backend, traceFile, 64L * 1024L, 0L, 0L, 0L, 200L);
+        bridgeRef[0] = bridge;
+        try {
+            bridge.onWatchConnected();
+            Assert.assertTrue(selftestDone.await(3, TimeUnit.SECONDS));
+            Assert.assertTrue(stopped[0]);
+            Assert.assertTrue(deleted[0]);
+            Assert.assertTrue(installedV4[0]);
+            Assert.assertFalse("Staged v4 face should be deleted once upgraded", stagedFace.exists());
+            Assert.assertEquals("120917345464", transport.setFaces.get(transport.setFaces.size() - 1));
         } finally {
             bridge.dispose();
             for (final File f : tempDir.listFiles()) {

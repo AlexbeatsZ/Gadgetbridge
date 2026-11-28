@@ -16,9 +16,12 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 package nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.services;
 
+import android.net.Uri;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -57,6 +60,8 @@ public class XiaomiWatchfaceService extends AbstractXiaomiService implements Xia
     private XiaomiFWHelper fwHelper = null;
     private volatile java.util.concurrent.CountDownLatch pendingSetAck = null;
     private volatile java.util.concurrent.CountDownLatch pendingListAck = null;
+    private volatile java.util.concurrent.CountDownLatch pendingInstallAck = null;
+    private volatile boolean lastInstallOk = false;
 
     public XiaomiWatchfaceService(final XiaomiSupport support) {
         super(support);
@@ -91,7 +96,12 @@ public class XiaomiWatchfaceService extends AbstractXiaomiService implements Xia
             case CMD_WATCHFACE_INSTALL:
                 final int installStatus = cmd.getWatchface().getInstallStatus();
                 if (installStatus != 0) {
-                    LOG.warn("Invalid watchface install status {} for {}", installStatus, fwHelper.getId());
+                    LOG.warn("Invalid watchface install status {} for {}", installStatus, fwHelper != null ? fwHelper.getId() : "null");
+                    lastInstallOk = false;
+                    final java.util.concurrent.CountDownLatch installLatch = pendingInstallAck;
+                    if (installLatch != null) {
+                        installLatch.countDown();
+                    }
                     return;
                 }
 
@@ -279,13 +289,24 @@ public class XiaomiWatchfaceService extends AbstractXiaomiService implements Xia
                 getSupport().getDataUploadService().setCallback(null);
                 unsetDeviceBusy();
 
-                if (success) {
+                if (success && fwHelper != null) {
                     setWatchface(fwHelper.getId());
                     requestWatchfaceList();
                 }
 
                 fwHelper = null;
+                lastInstallOk = success;
+                final java.util.concurrent.CountDownLatch installLatch = pendingInstallAck;
+                if (installLatch != null) {
+                    installLatch.countDown();
+                }
             });
+        } else {
+            lastInstallOk = success;
+            final java.util.concurrent.CountDownLatch installLatch = pendingInstallAck;
+            if (installLatch != null) {
+                installLatch.countDown();
+            }
         }
     }
 
@@ -352,5 +373,50 @@ public class XiaomiWatchfaceService extends AbstractXiaomiService implements Xia
             }
         }
         return null;
+    }
+
+    public boolean deleteWatchfaceAndWait(final String watchfaceId, final long timeoutMs) {
+        final UUID uuid = toWatchfaceUUID(watchfaceId);
+        if (!allWatchfaces.contains(uuid)) {
+            return true;
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        pendingListAck = latch;
+        deleteWatchface(uuid);
+        try {
+            return latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (pendingListAck == latch) {
+                pendingListAck = null;
+            }
+        }
+    }
+
+    public boolean installWatchfaceAndWait(final File faceFile, final long timeoutMs) {
+        if (faceFile == null || !faceFile.isFile()) {
+            return false;
+        }
+        final XiaomiFWHelper helper = new XiaomiFWHelper(Uri.fromFile(faceFile), getSupport().getContext());
+        if (!helper.isValid() || !helper.isWatchface()) {
+            LOG.warn("Invalid staged watchface file {}", faceFile);
+            return false;
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        lastInstallOk = false;
+        pendingInstallAck = latch;
+        installWatchface(helper);
+        try {
+            return latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) && lastInstallOk;
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (pendingInstallAck == latch) {
+                pendingInstallAck = null;
+            }
+        }
     }
 }

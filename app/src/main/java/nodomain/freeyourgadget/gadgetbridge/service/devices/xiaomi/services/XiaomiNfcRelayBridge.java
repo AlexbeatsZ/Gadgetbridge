@@ -74,6 +74,7 @@ public class XiaomiNfcRelayBridge {
     static final int RELAY_TRANSCEIVE = 12;
     static final int RELAY_RESPONSE = 13;
     static final int RELAY_CLOSE = 14;
+    static final int RELAY_PREWARM = 15;
     static final String KEY_PROTOCOL = "protocol";
     static final String KEY_ERROR = "error";
     static final String KEY_APDU = "relay_apdu";
@@ -91,10 +92,19 @@ public class XiaomiNfcRelayBridge {
         UUID getFallbackWatchface(String excludedWatchfaceId);
         boolean setWatchfaceAndWait(String watchfaceId, long timeoutMs);
         void setWatchface(UUID watchfaceUuid);
+        default boolean deleteWatchfaceAndWait(final String watchfaceId, final long timeoutMs) {
+            return false;
+        }
+        default boolean installWatchfaceAndWait(final File faceFile, final long timeoutMs) {
+            return false;
+        }
     }
 
     interface ApduBackend {
         boolean open();
+        default void prewarm() {
+            open();
+        }
         byte[] transceive(int seq, int epoch, byte[] capdu);
         void close();
     }
@@ -128,17 +138,28 @@ public class XiaomiNfcRelayBridge {
         final int lastActPacked;
         final int capduCount;
         final int txCount;
+        final int rfFieldCount;
 
-        DiagStatus(final int routePower, final int activations, final int lastActPacked, final int capduCount, final int txCount) {
+        DiagStatus(final int routePower, final int activations, final int lastActPacked,
+                   final int capduCount, final int txCount, final int rfFieldCount) {
             this.routePower = routePower;
             this.activations = activations;
             this.lastActPacked = lastActPacked;
             this.capduCount = capduCount;
             this.txCount = txCount;
+            this.rfFieldCount = rfFieldCount;
+        }
+
+        boolean isV4() {
+            return rfFieldCount >= 0;
         }
 
         @Override
         public String toString() {
+            if (rfFieldCount >= 0) {
+                return String.format(Locale.ROOT, "routePower=0x%02X acts=%d lastAct=0x%06X capdus=%d tx=%d rfFields=%d",
+                        routePower & 0xFF, activations, lastActPacked & 0xFFFFFF, capduCount, txCount, rfFieldCount);
+            }
             return String.format(Locale.ROOT, "routePower=0x%02X acts=%d lastAct=0x%06X capdus=%d tx=%d",
                     routePower & 0xFF, activations, lastActPacked & 0xFFFFFF, capduCount, txCount);
         }
@@ -165,6 +186,7 @@ public class XiaomiNfcRelayBridge {
     private static final long DEFAULT_DAEMON_ARM_SETTLE_MS = 3500L;
     private static final long DEFAULT_PING_TIMEOUT_MS = 2000L;
     static final String TRACE_FILE_NAME = "s4-nfc-relay.log";
+    static final String STAGED_V4_FACE_NAME = "S4NfcRelay-daemon-v4.face";
     private static final long DEFAULT_MAX_TRACE_BYTES = 64L * 1024L;
 
     private final RelayTransport transport;
@@ -316,12 +338,14 @@ public class XiaomiNfcRelayBridge {
         } else if (payload.startsWith("S4CTL:DIAG:") && parts.length >= 6) {
             try {
                 final int counts = Integer.parseInt(parts[5]);
+                final int rfFieldCount = parts.length >= 7 ? Integer.parseInt(parts[6]) : -1;
                 final DiagStatus diag = new DiagStatus(
                         Integer.parseInt(parts[2]),
                         Integer.parseInt(parts[3]),
                         Integer.parseInt(parts[4]),
                         (counts >>> 16) & 0xFFFF,
-                        counts & 0xFFFF);
+                        counts & 0xFFFF,
+                        rfFieldCount);
                 final CountDownLatch latch;
                 synchronized (ctlLock) {
                     lastDiag = diag;
@@ -372,15 +396,16 @@ public class XiaomiNfcRelayBridge {
                 latch.countDown();
             }
         } else if (payload.equals("S4CTL:RF") || payload.startsWith("S4CTL:RF:")) {
-            LOG.info("S4 NFC daemon RF wake {}", payload);
-            appendTrace("RF_WAKE", payload);
-            if (!eseOpen && !disposed.get()) {
+            if (!disposed.get()) {
                 executor.execute(() -> {
-                    if (!disposed.get() && !eseOpen) {
-                        eseOpen = backend.open();
+                    if (!disposed.get()) {
+                        backend.prewarm();
+                        eseOpen = true;
                     }
                 });
             }
+            LOG.info("S4 NFC daemon RF wake {}", payload);
+            appendTrace("RF_WAKE", payload);
         } else if (payload.startsWith("S4CTL:STOPPED:")) {
             daemonArmed = false;
             LOG.info("S4 NFC daemon {}", payload);
@@ -488,10 +513,14 @@ public class XiaomiNfcRelayBridge {
             if (existing.isReady()) {
                 final DiagStatus diag = queryDaemonDiag(Math.min(pingTimeoutMs, 1200L));
                 if (diag != null) {
+                    if (!diag.isV4() && tryStagedV4Upgrade()) {
+                        return;
+                    }
                     daemonArmed = true;
                     eseOpen = backend.open();
-                    LOG.info("S4 NFC daemon already armed v3 ({}, {}), eseOpen={}", existing, diag, eseOpen);
-                    appendTrace("ARMED_EXISTING", existing + " " + diag + " eseOpen=" + eseOpen);
+                    LOG.info("S4 NFC daemon already armed {} ({}, {}), eseOpen={}",
+                            diag.isV4() ? "v4" : "v3", existing, diag, eseOpen);
+                    appendTrace("ARMED_EXISTING", (diag.isV4() ? "v4 " : "v3 ") + existing + " " + diag + " eseOpen=" + eseOpen);
                     if (eseOpen) {
                         runDaemonSelftest(Math.max(pingTimeoutMs * 2L, 3000L));
                     }
@@ -553,6 +582,79 @@ public class XiaomiNfcRelayBridge {
             LOG.warn("S4 NFC daemon did not confirm PONG after arming (last={})", armedPong);
             appendTrace("ARM_FAILED", "last=" + armedPong);
         }
+    }
+
+    private File resolveStagedV4FaceFile() {
+        if (traceFile == null || traceFile.getParentFile() == null) {
+            return null;
+        }
+        final File staged = new File(traceFile.getParentFile(), STAGED_V4_FACE_NAME);
+        return staged.isFile() ? staged : null;
+    }
+
+    private boolean tryStagedV4Upgrade() {
+        final File stagedFace = resolveStagedV4FaceFile();
+        if (stagedFace == null || disposed.get()) {
+            return false;
+        }
+        final UUID active = transport.getActiveWatchface();
+        final String activeId = active != null ? XiaomiWatchfaceService.toWatchfaceId(active) : null;
+        final UUID restoreFace = RELAY_WATCHFACE_ID.equals(activeId)
+                ? transport.getFallbackWatchface(RELAY_WATCHFACE_ID)
+                : active;
+        if (RELAY_WATCHFACE_ID.equals(activeId) && restoreFace != null) {
+            transport.setWatchfaceAndWait(XiaomiWatchfaceService.toWatchfaceId(restoreFace), 4000);
+            sleepQuietly(Math.min(daemonArmSettleMs, 800L));
+        }
+        LOG.info("Upgrading S4 NFC daemon v3 -> v4 using staged {} (restore {})",
+                stagedFace.getName(), restoreFace != null ? XiaomiWatchfaceService.toWatchfaceId(restoreFace) : "none");
+        appendTrace("UPGRADE_V4_START", "file=" + stagedFace.getName() + " size=" + stagedFace.length());
+
+        transport.sendDirectMessage(RELAY_APP_ID, "S4CTL:STOP".getBytes(StandardCharsets.US_ASCII));
+        sleepQuietly(Math.min(daemonArmSettleMs, 1500L));
+
+        if (transport.hasWatchface(RELAY_WATCHFACE_ID)) {
+            final boolean deleted = transport.deleteWatchfaceAndWait(RELAY_WATCHFACE_ID, 5000L);
+            appendTrace("UPGRADE_V4_DELETE", "ok=" + deleted);
+            sleepQuietly(Math.min(daemonArmSettleMs, 600L));
+        }
+
+        final boolean installed = transport.installWatchfaceAndWait(stagedFace, 30000L);
+        appendTrace("UPGRADE_V4_INSTALL", "ok=" + installed);
+        if (installed) {
+            // Allow flash unpack + hot-unload of stopped v3 (~4s) + 0xE1 route write + 2s NSH arming script to settle.
+            sleepQuietly(daemonArmSettleMs > 0L ? Math.max(daemonArmSettleMs * 2L, 9000L) : 0L);
+        }
+        if (restoreFace != null) {
+            transport.setWatchfaceAndWait(XiaomiWatchfaceService.toWatchfaceId(restoreFace), 5000);
+        }
+        if (!installed) {
+            return true;
+        }
+
+        PongStatus armedPong = pingDaemon(Math.max(pingTimeoutMs, 3000L));
+        if ((armedPong == null || !armedPong.isReady()) && !disposed.get()) {
+            sleepQuietly(Math.min(daemonArmSettleMs, 2000L));
+            armedPong = pingDaemon(Math.max(pingTimeoutMs, 3000L));
+        }
+        if (armedPong != null && armedPong.isReady()) {
+            final DiagStatus diag = queryDaemonDiag(Math.min(pingTimeoutMs, 1500L));
+            daemonArmed = true;
+            eseOpen = backend.open();
+            LOG.info("S4 NFC daemon upgraded to {} ({}, {}), eseOpen={}",
+                    (diag != null && diag.isV4()) ? "v4" : "v3", armedPong, diag, eseOpen);
+            appendTrace("UPGRADE_V4_DONE", armedPong + " " + diag + " eseOpen=" + eseOpen);
+            if (diag != null && diag.isV4()) {
+                stagedFace.delete();
+            }
+            if (eseOpen) {
+                runDaemonSelftest(Math.max(pingTimeoutMs * 2L, 4000L));
+            }
+            return true;
+        }
+        LOG.warn("S4 NFC daemon did not confirm PONG after v4 upgrade (last={})", armedPong);
+        appendTrace("UPGRADE_V4_FAILED", "last=" + armedPong);
+        return true;
     }
 
     private void handleDirectApdu(final String appId, final String payload) {
@@ -998,6 +1100,24 @@ public class XiaomiNfcRelayBridge {
                 return false;
             } finally {
                 pendingOpen = null;
+            }
+        }
+
+        @Override
+        public void prewarm() {
+            if (!ensureBound()) {
+                return;
+            }
+            final Messenger m = serviceMessenger;
+            if (m == null) {
+                return;
+            }
+            final Message msg = Message.obtain(null, RELAY_PREWARM);
+            msg.arg1 = PROTOCOL_VERSION;
+            try {
+                m.send(msg);
+            } catch (final RemoteException e) {
+                unbindQuietly();
             }
         }
 

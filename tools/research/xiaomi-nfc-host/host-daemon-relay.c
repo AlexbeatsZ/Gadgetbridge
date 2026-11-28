@@ -68,6 +68,8 @@ static volatile u32 daemon_stopping;
 static volatile u32 worker_running;
 static volatile u32 worker_exited;
 static volatile u32 selftest_pending;
+static volatile u32 rf_wake_pending;
+static volatile u32 rf_woke_this_field;
 
 static void rf_receive(u8 conn,u16 event,void *data);
 static void discovered(u8 event,void *data);
@@ -133,6 +135,15 @@ static int host_guard(void) {
     return s4_host_test.h[1]==4 && host && B(DM+0x4c)==5 && original_entry() && owned_entry();
 }
 
+static void trigger_rf_wake(void) {
+    if(uv_inited && !daemon_stopping && !s4_host_test.ipc[4] && !rf_woke_this_field) {
+        rf_woke_this_field=1;
+        rf_wake_pending=1;
+        __asm__ volatile("dmb" ::: "memory");
+        sem_post_fn(req_sem);
+    }
+}
+
 static void queue_hal_relay_request(void) {
     const u16 handle=H(DM+0x52);
     s4_host_test.rf_meta[13]=(s4_host_test.h[1]&15) | ((u32)B(DM+0x4c)<<4) |
@@ -193,19 +204,36 @@ static void hal_receive(u16 length,u8 *packet) {
             hal_host_active=length>=7 && packet[2]==length-3 &&
                 packet[4]==2 && packet[5]==4 && packet[6]==0x80;
             s4_host_test.rf_meta[15]=0;
+            if(!rf_woke_this_field) {
+                trigger_rf_wake();
+            }
         } else if(packet[0]==0x61 && packet[1]==6) {
             s4_host_test.hal_meta[9]++;hal_host_active=0;bridge_invalidate();
+            if(!s4_host_test.hal_meta[10] && length>=4 && (packet[3]==0 || packet[3]==3)) {
+                rf_woke_this_field=0;
+            }
         } else if(packet[0]==0x61 && packet[1]==7) {
             s4_host_test.hal_meta[10]++;
-            if(length>=4)s4_host_test.hal_meta[11]=packet[3];
+            if(length>=4) {
+                const u8 prev=(u8)s4_host_test.hal_meta[11];
+                s4_host_test.hal_meta[11]=packet[3];
+                if(packet[3]==1 && prev!=1) {
+                    rf_woke_this_field=0;
+                    trigger_rf_wake();
+                } else if(packet[3]==0) {
+                    rf_woke_this_field=0;
+                }
+            }
         } else {
             s4_host_test.hal_meta[15]++;
         }
-        if(packet[0]==0x41 && (packet[1]==2 || packet[1]==6) && W(HAL_SLOT)==(u32)hal_receive) {
+        if(packet[0]==0x41 && (packet[1]==2 || packet[1]==6)) {
             hal_host_active=0;
             bridge_invalidate();
-            RW(HAL_SLOT)=ORIGINAL_HAL;__asm__ volatile("dmb" ::: "memory");
-            s4_host_test.hal_meta[1]=packet[1]==2?2:3;
+            if(daemon_stopping && W(HAL_SLOT)==(u32)hal_receive) {
+                RW(HAL_SLOT)=ORIGINAL_HAL;__asm__ volatile("dmb" ::: "memory");
+                s4_host_test.hal_meta[1]=packet[1]==2?2:3;
+            }
         }
     }
     if(relay_ready)queue_hal_relay_request();
@@ -329,11 +357,23 @@ static void send_ctrl_reply(const char *tag,u32 a,u32 b,u32 c,u32 d) {
     quickapp_send_wearmsg_fn(PKG_NAME,ipc_text,(u16)(p-ipc_text));
 }
 
+static void send_ctrl_reply5(const char *tag,u32 a,u32 b,u32 c,u32 d,u32 e) {
+    char *p=ipc_text;
+    p=put_text(p,tag);
+    p=put_number(p,a);*p++=':';
+    p=put_number(p,b);*p++=':';
+    p=put_number(p,c);*p++=':';
+    p=put_number(p,d);*p++=':';
+    p=put_number(p,e);
+    quickapp_send_wearmsg_fn(PKG_NAME,ipc_text,(u16)(p-ipc_text));
+}
+
 static void relay_async_cb(void *handle) {
     (void)handle;
     if(daemon_stopping)return;
     s4_host_test.ipc[3]++;
     if(s4_host_test.ipc[4]==1) {
+        rf_wake_pending=0;
         const u32 seq=s4_host_test.ipc[6],epoch=s4_host_test.ipc[7];
         const u16 len=capdu_len;
         if(epoch!=s4_host_test.ipc[5] || !hal_capture_guard() || len<4 || len>MAX_APDU_BYTES) {
@@ -351,6 +391,10 @@ static void relay_async_cb(void *handle) {
                 quickapp_send_wearmsg_fn(PKG_NAME,ipc_text,(u16)(p-ipc_text));
             }
         }
+    } else if(rf_wake_pending) {
+        rf_wake_pending=0;
+        send_ctrl_reply("S4CTL:RF:",s4_host_test.hal_meta[8],last_act_packed,
+            s4_host_test.hal_meta[10],s4_host_test.ipc[10]);
     } else if(selftest_pending) {
         selftest_pending=0;
         static const char q[]="S4Q1:999901:9999:00a4040008a00000063201010500";
@@ -379,8 +423,8 @@ static void pb_recv_hook(void *ev,void *user) {
                     if(has_prefix(data,len,"S4CTL:DIAG")) {
                         const u32 pwr=(route_power_state&0xffffff00u)?0u:route_power_state;
                         const u32 counts=((s4_host_test.hal_meta[4]&0xffffu)<<16)|(s4_host_test.ipc[10]&0xffffu);
-                        send_ctrl_reply("S4CTL:DIAG:",pwr,s4_host_test.hal_meta[8],
-                            last_act_packed,counts);
+                        send_ctrl_reply5("S4CTL:DIAG:",pwr,s4_host_test.hal_meta[8],
+                            last_act_packed,counts,s4_host_test.hal_meta[10]);
                         return;
                     }
                     if(has_prefix(data,len,"S4CTL:SELFTEST")) {
@@ -565,7 +609,7 @@ __attribute__((constructor,used)) int module_initialize(void) {
     s4_host_test.h[13]=W(RF);s4_host_test.h[14]=W(DISC);
     s4_host_test.h[15]=(u32)discovery;s4_host_test.h[16]=(u32)rf_receive;s4_host_test.h[17]=(u32)discovered;
     s4_host_test.h[20]=(u32)arm_reply;s4_host_test.h[21]=(u32)remove_reply;s4_host_test.h[22]=(u32)register_reply;
-    s4_host_test.ipc[1]=3;s4_host_test.ipc[2]=(u32)pb_recv_hook;
+    s4_host_test.ipc[1]=4;s4_host_test.ipc[2]=(u32)pb_recv_hook;
     if(W(0x2c1ff7fc)!=0x4611b598 || W(0x2c1f15b8)!=0xaf00b598 ||
        H(0x2c1f1612)!=0xb598 || H(0x2c1f1614)!=0xaf00 || W(0x2c1f1590)!=0xaf00b598 ||
        W(0x2c20732c)!=0x4ff0e92d || W(0x2c254fa0)!=0x41f0e92d ||
