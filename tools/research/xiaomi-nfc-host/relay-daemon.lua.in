@@ -1,7 +1,8 @@
 -- Always-armed Watch S4 Direct-SPP NFC Relay loader watchface (face ID 362991121).
--- Loads resident host-daemon-relay.elf (v3), writes 5-AID-first routes trying NXP S4
--- screen-off+locked power_state 0xE1 first (fallback 0x39 -> 0x01), arms hooks in a 2s
--- NSH script, and exits. Supports safe hot-upgrade from v2 or stopped v3 after S4CTL:STOP.
+-- Loads resident host-daemon-relay.elf (v4: S4CTL:RF early BT-Sniff+eSE pre-wake and
+-- safe 41 06 retention), writes 5-AID-first routes trying NXP S4 screen-off+locked
+-- power_state 0xE1 first (fallback 0x39 -> 0x01), arms hooks in a 2s NSH script, and
+-- exits. Supports safe hot-upgrade from v2/v3 or stopped daemon after S4CTL:STOP.
 local base="/data/quickapp/files/com.meta.s4nativeprobe"
 local ready=io.open(base.."/ready.txt","r");if not ready then return end;ready:close()
 local result={}
@@ -29,12 +30,12 @@ if read("modules-before.txt"):find("gb_host_test",1,true)then
  local addr=moduleData("gb_host_test")
  if addr then
   command("host-help.txt","xd "..addr.." 360");local h=words("host-help.txt")
-  if #h==90 and h[1]==0x53483454 and h[2]==4 and h[76]==3 then
-   writeStatus("daemon-armed-v3")
+  if #h==90 and h[1]==0x53483454 and h[2]==4 and h[76]==4 then
+   writeStatus("daemon-armed-v4")
    return
   end
-  -- Safe hot-unload of older v2 (ipc[1]==2) or stopped v3 (ipc[1]==0) daemon after S4CTL:STOP.
-  if #h==90 and h[1]==0x53483454 and (h[76]==2 or h[76]==0) then
+  -- Safe hot-unload of older v2/v3 or stopped daemon (ipc[1]==0) after S4CTL:STOP.
+  if #h==90 and h[1]==0x53483454 and (h[76]==2 or h[76]==3 or h[76]==0) then
    local prep=true
    for _,p in ipairs(payloads)do if not emit(p[1]..".elf",p[2])then prep=false end end
    if prep and bind("host-test-stop-bound","@STOP_OWNED_HEX@",tonumber(addr)) and
@@ -97,7 +98,7 @@ else
    failReason="addr"
   else
    command("host-help.txt","xd "..addr.." 360");local h=words("host-help.txt")
-   if #h==90 and h[1]==0x53483454 and h[2]==3 and h[5]==1 and h[20]==1 and h[76]==3 and h[90]~=0 and rawIdle() and
+   if #h==90 and h[1]==0x53483454 and h[2]==3 and h[5]==1 and h[20]==1 and h[76]==4 and h[90]~=0 and rawIdle() and
       bind("host-test-arm-bound","@ARM_HEX@",tonumber(addr)) and
       bind("host-test-remove-bound","@REMOVE_HEX@",tonumber(addr)) and
       bind("host-test-stop-bound","@STOP_OWNED_HEX@",tonumber(addr))then
@@ -108,7 +109,7 @@ else
      "insmod "..base.."/host-test-arm-bound.elf gb_host_arm",
      "rmmod gb_host_arm",
      "sleep 1",
-     "echo daemon-armed-v3:"..routeMode.." > "..base.."/relay-status.txt",
+     "echo daemon-armed-v4:"..routeMode.." > "..base.."/relay-status.txt",
     }
     local f=io.open(base.."/host-daemon-arm.sh","w")
     if f then
@@ -116,7 +117,7 @@ else
      local ok,a,b,c=pcall(function()return os.execute("sh "..base.."/host-daemon-arm.sh > "..base.."/modules-after.txt &")end)
      started=ok and a==true and c==0
      if started then
-      writeStatus("daemon-arming-v3:"..routeMode)
+      writeStatus("daemon-arming-v4:"..routeMode)
      else
       failReason="exec"
      end

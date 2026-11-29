@@ -238,12 +238,39 @@ def main():
     assert m.queue[-1]['payload_hex'] == LONG_FCI_RAPDU
     passed('back_to_back_activation_and_select_before_dm_state_5_succeeds')
 
-    # 7. S4CTL:DIAG reports route_power_state, activations, last_act_packed (0x020480), and capdu/tx counts
-    m.deliver_pb('com.meta.s4nativeprobe', 'S4CTL:DIAG')
-    assert m.sent_wear[-1] == ('com.meta.s4nativeprobe', f'S4CTL:DIAG:0:2:{0x020480}:{(3 << 16) | 3}')
-    passed('diag_reports_route_power_activations_and_counters')
+    # 7. 61 07 01 01 RF Field ON sends S4CTL:RF once (edge-triggered, resets on 61 07 01 00)
+    m.hal_frame(bytes.fromhex('6106020000'))
+    posts_before = m.sem_posts
+    m.hal_frame(bytes.fromhex('61070101'))
+    assert m.sem_posts == posts_before + 1
+    m.run_async_cb()
+    assert m.sent_wear[-1][1].startswith('S4CTL:RF:2:')
+    # Duplicate Field ON while still in field does NOT spam S4CTL:RF
+    m.hal_frame(bytes.fromhex('61070101'))
+    assert m.sem_posts == posts_before + 1
+    # Field OFF resets edge detector so next Field ON wakes again
+    m.hal_frame(bytes.fromhex('61070100'))
+    m.hal_frame(bytes.fromhex('61070101'))
+    assert m.sem_posts == posts_before + 2
+    m.run_async_cb()
+    assert m.sent_wear[-1][1].startswith('S4CTL:RF:2:')
+    passed('rf_field_on_triggers_edge_limited_s4ctl_rf_prewake')
 
-    # 8. Late reply after deactivation is rejected
+    # 8. 41 06 RF_DEACTIVATE_RSP during normal operation does NOT detach HAL_SLOT
+    hal_before = struct.unpack('<I', bytes(m.cpu.mem_read(HAL_SLOT, 4)))[0]
+    m.hal_frame(bytes.fromhex('41060100'))
+    hal_after = struct.unpack('<I', bytes(m.cpu.mem_read(HAL_SLOT, 4)))[0]
+    assert hal_after == hal_before and hal_after != 0x2C34CD85
+    passed('normal_rf_deactivate_rsp_retains_hal_hook')
+
+    # 9. S4CTL:DIAG reports route_power_state, activations, last_act_packed (0x020480), capdu/tx counts, and rfFieldCount (v4)
+    m.deliver_pb('com.meta.s4nativeprobe', 'S4CTL:DIAG')
+    assert m.sent_wear[-1] == ('com.meta.s4nativeprobe', f'S4CTL:DIAG:0:2:{0x020480}:{(3 << 16) | 3}:4')
+    passed('diag_reports_v4_route_power_activations_counters_and_rf_field')
+
+    # 10. Late reply after deactivation is rejected
+    m.hal_frame(ACTIVATION)
+    m.cpu.mem_write(DM + 0x4C, b'\x05')
     m.hal_frame(bytes([0, 0, len(READ_BINARY)]) + READ_BINARY)
     m.run_async_cb()
     stale_seq, stale_ep = m.ipc()[6], m.ipc()[7]
@@ -252,12 +279,14 @@ def main():
     assert not m.enqueued
     passed('deactivation_rejects_late_direct_spp_reply')
 
-    # 9. S4CTL:STOP restores original pb_recv_cb and closes uv_async
+    # 11. S4CTL:STOP restores original pb_recv_cb, closes uv_async, and lets subsequent 41 06 detach HAL_SLOT
     m.deliver_pb('com.meta.s4nativeprobe', 'S4CTL:STOP')
     assert m.sub_cb() == ORIG_PB_RECV
     assert m.async_closed_cb != 0
     assert m.sent_wear[-1][1].startswith('S4CTL:STOPPED:')
-    passed('stop_restores_original_subscriber_and_closes_async')
+    m.hal_frame(bytes.fromhex('41060100'))
+    assert struct.unpack('<I', bytes(m.cpu.mem_read(HAL_SLOT, 4)))[0] == 0x2C34CD85
+    passed('stop_restores_original_subscriber_closes_async_and_allows_hal_detach')
 
     print(json.dumps({
         'execution': 'OFFLINE_COMPILED_HOST_DAEMON_DIRECT_SPP',

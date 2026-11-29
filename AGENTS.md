@@ -3,7 +3,7 @@
 本文件和 `docs/` 随个人分支提交到 GitHub `personal`,不进入给上游的 PR。
 
 ## Goal
-- 让 K70 上的复旦大学联名交通卡通过 S4 使用：用户最新决定优先蓝牙代理（S4 NFC主机前端→Classic SPP→手机），A真实迁移暂停。2026-11-27 已升级为**后台常驻直连 SPP 守护架构（v3，免开手表快应用、免文件轮询）**：K70 `local.meta.esenfc` `0.6.1/code8`（空闲自动释放 `eSE1` 通道，避免阻断手机自身刷卡）+ Gadgetbridge `2026.11.25/code280`（保留 `2026.11.23` 保持清醒原生闹钟提醒，新增持久化元数据刷卡追踪 `s4-nfc-relay.log` 与 `S4CTL:RF` 预唤醒）+ Watch S4 `host-daemon-relay.elf` 表盘 `362991121`（5 条 AID + NXP `0xE1` 息屏/锁屏电源状态位，重连/重启后自动装载并切回日常表盘「昼与夜」`120917345464`）。K70 桌上 13.56MHz 真实射频 3-APDU 端到端实测通过；复旦校内门禁首轮排查已定位并修复 K70 `eSE1` BasicChannel 常驻占用导致手机自身报「M1卡禁用」的问题，手表端待结合 `s4-nfc-relay.log` 现场逐条 APDU 复测验收。保护原卡、余额、校园绑定和配对，白名单限制交通联合/上海/PPSE/PSE AID 与 Gadgetbridge 证书。
+- 让 K70 上的复旦大学联名交通卡通过 S4 使用：用户最新决定优先蓝牙代理（S4 NFC主机前端→Classic SPP→手机），A真实迁移暂停。2026-11-28 已在复旦校内门禁首次真实刷过全部 5 条加密认证指令（`00A404`→`00B095`→`00B096`→`0084`→`0088` 全部 `9000`），并针对连续贴卡首包冷启耗时（`eSE1` 131–198 ms + BT Sniff ~200 ms）升级至**后台常驻直连 SPP v4 双预唤醒架构**：K70 `local.meta.esenfc` `0.6.2/code9`（空闲零占用保证手机一直可刷，新增 `RELAY_PREWARM` 提前开通道 1.2s 自动释放）+ Gadgetbridge `2026.11.28/code283`（已无损合入 `2026.11.27` 保持清醒睡眠文件探测，支持 `S4CTL:RF` 转发预热、持久化 `s4-nfc-relay.log` 与暂存 `.face` 免重启热升级）+ Watch S4 `host-daemon-relay.elf` v4 表盘 `362991121`（`61 07 01 01` / 首次 `61 05` 触发 `S4CTL:RF` 提前唤醒蓝牙与手机 eSE，并修复 `41 06` 非停机误摘除 HAL 钩子）。保护原卡、余额、校园绑定和配对，白名单限制交通联合/上海/PPSE/PSE AID 与 Gadgetbridge 证书。
 - 在上游 Gadgetbridge(codeberg.org/Freeyourgadget/Gadgetbridge)基础上做个人定制功能.
 - 已做: 设置中可指定 app 使用的时区,并同步到手表.
 - 已做: 小米设备配对时可用 Root 从同一手机上的小米运动健康导入密钥。
@@ -11,7 +11,7 @@
 - 进行中: 在小米手表 S4 上运行自定义快应用并替换语音助手。任务日志 `~/.agents/xiaomi-watch-s4--custom-apps-voice-assistant/AGENTS.md`,探测快应用项目 `/Users/meta/Developer/S4-Vela-Probe`。
 
 ## Current State
-- 2026-11-27 保持清醒改用S4原生提醒：纯振动=原生手机闹钟ALERT（立即），响铃=`XiaomiWakeGuardClock`复用一个表内本地闹钟（下一个整分钟，预置铃声；S4官方不支持自定义铃声，手机铃声蓝牙播放已放弃）。确认仍在睡按间隔重复请求，不自动停止/删除。Dayweave试振桥已删除。K70已从干净提交388bf84c9a重建并原位装2026.11.23/code278（首次安装时间保留），GitHub personal v2026.11.23预发布已附APK；用户规则每天07:00–23:00响铃保留。**2026-11-28实测自然睡眠未触发**（S4不回78/不推79，引擎永远stale）。**2026-11-29 第二晚仍未响**：只读探测不ACK，S4清单每次TODAY/PAST各≤10个且每次列表新增日常碎片，凌晨起清单被旧碎片占满、睡眠文件排不进来；2026.11.28/code283 改为探测后常规同步清掉非睡眠文件。此前已改为只读探测手表睡眠文件（2026.11.27/code282，未ACK不入库；已合入inject的2026.11.25 NFC后台直连），“睡眠中能否读到推后的记录”待一晚真机验证：读手机`files/wake-guard-probe/probe.log`与`.bin`。设计见`docs/design/xiaomi-wake-guard.md`。
+- 2026-11-27 保持清醒改用S4原生提醒：纯振动=原生手机闹钟ALERT（立即），响铃=`XiaomiWakeGuardClock`复用一个表内本地闹钟（下一个整分钟，预置铃声；S4官方不支持自定义铃声，手机铃声蓝牙播放已放弃）。确认仍在睡按间隔重复请求，不自动停止/删除。Dayweave试振桥已删除。K70已从干净提交388bf84c9a重建并原位装2026.11.23/code278（首次安装时间保留），GitHub personal v2026.11.23预发布已附APK；用户规则每天07:00–23:00响铃保留。**2026-11-28实测自然睡眠未触发**（S4不回78/不推79，引擎永远stale）。**2026-11-29 第二晚仍未响**：只读探测不ACK，S4清单每次TODAY/PAST各≤10个且每次列表新增日常碎片，凌晨起清单被旧碎片占满、睡眠文件排不进来；2026.11.29/code284（合入NFC v4）改为探测后常规同步清掉非睡眠文件，已装K70；但清空后确认睡眠文件醒后才封存，睡眠文件路线不可行，下一步心率+静止方案待用户决定。此前已改为只读探测手表睡眠文件（2026.11.27/code282，未ACK不入库；已合入inject的2026.11.25 NFC后台直连），“睡眠中能否读到推后的记录”待一晚真机验证：读手机`files/wake-guard-probe/probe.log`与`.bin`。设计见`docs/design/xiaomi-wake-guard.md`。
 - 2026-11-26 保持清醒修复已部署（振动路径已被上条替代）：入口补主题太阳图标；S4 3.201.79实机拒绝原System/59试振（status=1），改走Dayweave Watch本机vibrator并新增两阶段握手/去重/取消/执行确认。手表0.2.3/code5修复onopen前过早发送，已装入，手机2026.11.22/code277已原位安装；用户已有每天07:00–23:00响铃规则保留，最终正式路径试振收到ready→executed、设备偏好vibration_status=ok，原规则/主题与首次安装时间保留；API调用3次，手腕实际振感待用户确认。证据docs/evidence/xiaomi-wake-guard-vibration-2026-11-26.json。GitHub personal v2026.11.22预发布已附最终APK（58,070,946字节），Dayweave watch-v0.2.3已附36817字节RPK。
 - 2026-11-26 用户授权部署：K70已原位更新2026.11.21/code276（Pixel保持清醒），沿用原debug证书cbde4ad4…，首次安装时间2026-11-10、dynamic主题、设备消息偏好保留，S4恢复连接。GitHub personal v2026.11.21预发布已附APK（47,076,208字节，源码bfd1fbcc68）；已包含inject分支v2026.11.19/code274的NFC转发。Dayweave手表0.2.1/code3圆形图标已装S4并收到安装完成通知，GitHub watch-v0.2.1预发布附RPK；真实睡眠/振动/响铃和手表图标肉眼效果仍待验收。
 - 分支 `feat/app-timezone`(基于上游 master 8976702fc3)。2026-11-25 已合入 `feat/xiaomi-voice-inject`(手机助手、S4 活动通话设备、Gemini 播报、公交卡研究工具与快应用前台直发)，版本 2026.11.18/code273。合并后 Xiaomi、设置外观和主题迁移回归 418 项、0 失败、2 跳过；APK `app/build/outputs/apk/mainline/debug/app-mainline-debug.apk` 已用原 debug 证书 cbde4ad4… 签名。合并前 K70 运行的是 inject 分支的 2026.11.16/code272；2026-11-26 01:02(K70 时间)已覆盖安装 K70(`adb install -r --user current`，首次安装时间 2026-11-10 保留)，S4 原绑定重新认证、手表通话设备恢复 ACTIVE、手表消息开关仍为 true；GitHub 预发布 v2026.11.18 已附 APK。快应用前台回包尚未实机复测(用户暂时不能测试)。`origin` 是 Codeberg 上游，个人发布仓库为 GitHub `AlexbeatsZ/Gadgetbridge`，只推送 `personal`。
@@ -47,6 +47,7 @@
 - 提交后发版需先单独运行 `:app:buildGitChangelog --rerun-tasks` 再 `:app:assembleMainlineDebug`。现有 changelog task 仅跟踪 `.git/HEAD`，同分支新提交可能继续判为 UP-TO-DATE。
 
 ## Durable Lessons
+- S4 3.201.79 睡眠文件（health type8 subtype8）醒后约1.5小时才封存并推送（11-29 睡眠02:20–08:00，09:40才出现），睡眠进行中不存在，不能用于实时判断。每次 FETCH_TODAY 会封存并主动推送最新 ACTIVITY_DAILY 分钟碎片（心率约10分钟一点/步数，RAW_KIND 恒0）；列表 TODAY/PAST 各≤10个，只删已ACK文件，不ACK会堵住清单。
 - S4 3.201.79 不回应 System/78 设备状态查询（仅传输层ACK），佩戴/充电/睡眠变化也不推送 System/79；上游这两条只适用于部分手环。依赖实时睡眠/佩戴状态的功能必须先在真机抓到回包再设计。
 - mainline 渐变 launcher foreground 不能交给 API 23 原生矢量加载器，欢迎/启动资源在 API 23 复用密度位图，API 24+ 用矢量别名；回归测试覆盖 API 23/35。
 - 设备时间同步代码(100+ 处)都通过 `TimeZone.getDefault()` / `Calendar.getInstance()` / `ZoneId.systemDefault()` 取时区,所以覆盖进程默认时区即可让所有设备生效,不要逐个设备改.

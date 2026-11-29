@@ -24,6 +24,8 @@ import com.google.protobuf.ByteString;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -246,9 +248,23 @@ public class XiaomiRpkService extends AbstractXiaomiService implements XiaomiDat
                 public void setWatchface(final UUID watchfaceUuid) {
                     getSupport().getWatchfaceService().setWatchface(watchfaceUuid);
                 }
+
+                @Override
+                public boolean deleteWatchfaceAndWait(final String watchfaceId, final long timeoutMs) {
+                    return getSupport().getWatchfaceService().deleteWatchfaceAndWait(watchfaceId, timeoutMs);
+                }
+
+                @Override
+                public boolean installWatchfaceAndWait(final File faceFile, final long timeoutMs) {
+                    return getSupport().getWatchfaceService().installWatchfaceAndWait(faceFile, timeoutMs);
+                }
             });
         }
         return nfcRelayBridge;
+    }
+
+    public void stopNfcRelayDaemonForUpgrade() {
+        sendDirectRelayMessage(XiaomiNfcRelayBridge.RELAY_APP_ID, "S4CTL:STOP".getBytes(StandardCharsets.US_ASCII));
     }
 
     private void sendRelayMessage(final String appId, final byte[] payload) {
