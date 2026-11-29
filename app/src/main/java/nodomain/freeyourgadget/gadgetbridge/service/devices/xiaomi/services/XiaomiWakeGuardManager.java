@@ -76,8 +76,12 @@ public final class XiaomiWakeGuardManager {
     private synchronized void tick() {
         if (!running || !config.enabled) return;
         ZonedDateTime now = wallClock.get();
-        if (!connected()) { engine.reset(); setStatus("disconnected"); }
-        else {
+        boolean initialized = support.getDevice() != null
+                && support.getDevice().getState().equalsOrHigherThan(GBDevice.State.INITIALIZED);
+        if (!initialized) { engine.reset(); setStatus("disconnected"); }
+        else if (support.getDevice().isBusy()) {
+            // A sync (often our own backlog drain) is running: keep the samples, retry next tick
+        } else {
             long elapsed = SystemClock.elapsedRealtime();
             engine.evaluate(config, now, elapsed, false);
             setStatus(engine.status(config, now, elapsed));
@@ -101,11 +105,26 @@ public final class XiaomiWakeGuardManager {
         long nowSec = wallClock.get().toEpochSecond();
         nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId sleep =
                 XiaomiWakeGuardSleepProbe.pickSleepFile(ids, nowSec);
-        probe.log("listed " + ids.size() + " files: " + ids + " -> sleep=" + sleep);
-        if (sleep == null) { onSleepJudged(probe.judge(null, nowSec)); return; }
+        java.util.List<nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId> drain =
+                XiaomiWakeGuardSleepProbe.drainable(ids, nowSec);
+        probe.log("listed " + ids.size() + " files, drain " + drain.size() + " -> sleep=" + sleep);
+        if (sleep == null) { onSleepJudged(probe.judge(null, nowSec)); drain(drain); return; }
         XiaomiHealthService health = support.getHealthService();
-        boolean started = health != null && health.getActivityFetcher().probe(sleep, bytes -> onSleepBytes(sleep, bytes));
+        boolean started = health != null && health.getActivityFetcher().probe(sleep, bytes -> {
+            onSleepBytes(sleep, bytes);
+            drain(drain);
+        });
         if (!started) probe.log("skip read: regular sync running");
+    }
+    /**
+     * The watch lists at most 10 files per request and only drops acked ones, and every list
+     * request seals a new daily fragment, so unsynced files soon hide a new sleep file. Sync
+     * everything except tonight's sleep records the regular way (parsed, stored, acked).
+     */
+    private void drain(java.util.List<nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId> ids) {
+        XiaomiHealthService health = support.getHealthService();
+        if (ids.isEmpty() || health == null || health.getActivityFetcher().isFetching()) return;
+        health.getActivityFetcher().fetch(ids);
     }
     private synchronized void onSleepBytes(nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId id, byte[] bytes) {
         if (!running || !config.enabled) return;

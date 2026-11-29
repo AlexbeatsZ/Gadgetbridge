@@ -116,6 +116,9 @@ public class XiaomiWakeGuardManagerTest extends TestBase {
         nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId sleep =
                 new nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId(
                         new java.util.Date(bed * 1000L), 32, 0, 8, 1, 4);
+        nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId daily =
+                new nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.activity.XiaomiActivityFileId(
+                        new java.util.Date(bed * 1000L), 32, 0, 0, 0, 4);
         ArgumentCaptor<java.util.function.Consumer> list = ArgumentCaptor.forClass(java.util.function.Consumer.class);
         ArgumentCaptor<java.util.function.Consumer> read = ArgumentCaptor.forClass(java.util.function.Consumer.class);
         when(health.listFilesForWakeGuard(any())).thenReturn(true);
@@ -124,7 +127,7 @@ public class XiaomiWakeGuardManagerTest extends TestBase {
         for (int i = 0; i < 3; i++) {
             if (i > 0) { now = now.plusMinutes(5); idle(5 * 60_000); }
             verify(health, times(i + 1)).listFilesForWakeGuard(list.capture());
-            list.getValue().accept(java.util.Collections.singletonList(sleep));
+            list.getValue().accept(java.util.Arrays.asList(daily, sleep));
             verify(fetcher, times(i + 1)).probe(eq(sleep), read.capture());
             java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(40).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             b.put(sleep.toBytes()).put((byte) 0).put((byte) 0).put((byte) 0)
@@ -133,6 +136,8 @@ public class XiaomiWakeGuardManagerTest extends TestBase {
         }
         verify(schedule, times(1)).requestWakeGuardRing();
         verify(health, never()).ackRecordedData(any());
+        // Backlog is synced the regular way so the 10-entry list cannot hide the sleep file
+        verify(fetcher, times(3)).fetch(java.util.Collections.singletonList(daily));
         manager.dispose();
     }
     @Test public void probeLogUsesContextResolvedAfterConstruction() {

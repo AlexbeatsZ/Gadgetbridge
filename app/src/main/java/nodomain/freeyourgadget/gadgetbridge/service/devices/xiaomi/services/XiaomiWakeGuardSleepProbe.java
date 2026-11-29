@@ -78,6 +78,19 @@ public final class XiaomiWakeGuardSleepProbe {
         return best;
     }
 
+    /** Listed files that may be synced now: everything but sleep records that may still grow. */
+    static List<XiaomiActivityFileId> drainable(List<XiaomiActivityFileId> ids, long nowSec) {
+        List<XiaomiActivityFileId> out = new java.util.ArrayList<>();
+        for (XiaomiActivityFileId id : ids) {
+            XiaomiActivityFileId.Subtype st = id.getSubtype();
+            boolean sleep = st == XiaomiActivityFileId.Subtype.ACTIVITY_SLEEP
+                    || st == XiaomiActivityFileId.Subtype.ACTIVITY_SLEEP_STAGES;
+            if (sleep && nowSec - id.getTimestamp().getTime() / 1000L <= MAX_SLEEP_START_AGE_SEC) continue;
+            out.add(id);
+        }
+        return out;
+    }
+
     /** Same header layout as SleepDetailsParser. */
     @Nullable
     static Header parseHeader(XiaomiActivityFileId fileId, byte[] bytes) {

@@ -38,6 +38,14 @@ public class XiaomiWakeGuardSleepProbeTest {
         assertNull(XiaomiWakeGuardSleepProbe.pickSleepFile(Arrays.asList(old, daily), now));
     }
 
+    @Test public void drainsBacklogButKeepsTonightsSleepRecords() {
+        long now = BED + 6 * 3600;
+        XiaomiActivityFileId old = id(BED - 20 * 3600, 8, 4), daily = id(BED, 0, 4), last = id(BED, 8, 4),
+                stages = id(BED, 3, 2);
+        assertEquals(Arrays.asList(old, daily),
+                XiaomiWakeGuardSleepProbe.drainable(Arrays.asList(old, daily, last, stages), now));
+    }
+
     @Test public void parsesHeaderForV4AndV5() {
         for (int v : new int[]{4, 5}) {
             XiaomiActivityFileId sleep = id(BED, 8, v);
