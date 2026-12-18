@@ -16,26 +16,22 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 package nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi;
 
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHeadset;
-import android.bluetooth.BluetoothProfile;
 import android.content.ActivityNotFoundException;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
 import androidx.annotation.Nullable;
-import androidx.core.content.ContextCompat;
+import androidx.annotation.VisibleForTesting;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
 import nodomain.freeyourgadget.gadgetbridge.R;
@@ -94,14 +90,33 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     private static final long ANSWER_SETTLE_MS = 1500;
     // the official app cuts texts for the band at this length
     private static final int MAX_ANSWER_CHARS = 1000;
-    // BluetoothHeadset.ACTION_ACTIVE_DEVICE_CHANGED, a system API; sent to apps holding BLUETOOTH_CONNECT
-    private static final String ACTION_HEADSET_ACTIVE_DEVICE_CHANGED =
-            "android.bluetooth.headset.profile.action.ACTIVE_DEVICE_CHANGED";
-    // let Android finish its own active device choice after a headset change
-    private static final long HEADSET_SETTLE_MS = 2000;
-    private static final long ATTACH_CHECK_MS = 10000;
+    // delay after SCO closes before clearing the active HFP call device
+    static final long DEACTIVATE_SETTLE_MS = 300;
+    // clear any stale watch active-HFP state shortly after connecting
+    static final long ATTACH_CLEANUP_MS = 2000;
+
+    interface HeadsetActivator {
+        void ensureActive(Context context, String address, String reason, @Nullable Runnable then);
+
+        void ensureInactive(Context context, String address, String reason, @Nullable BooleanSupplier shouldProceed);
+    }
+
+    private static final HeadsetActivator DEFAULT_HEADSET_ACTIVATOR = new HeadsetActivator() {
+        @Override
+        public void ensureActive(final Context context, final String address, final String reason,
+                                 @Nullable final Runnable then) {
+            XiaomiHeadsetActivator.ensureActive(context, address, reason, then);
+        }
+
+        @Override
+        public void ensureInactive(final Context context, final String address, final String reason,
+                                   @Nullable final BooleanSupplier shouldProceed) {
+            XiaomiHeadsetActivator.ensureInactive(context, address, reason, shouldProceed);
+        }
+    };
 
     private final XiaomiSupport support;
+    private final HeadsetActivator headsetActivator;
     private final VoiceMicHub hub = VoiceMicHub.getInstance();
     private final AssistantPanelSession panelSession = AssistantPanelSession.getInstance();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -109,17 +124,16 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     private final Runnable finishAfterStop = () -> awaitAnswer(true);
     private final XiaomiAssistantPlayback playback = new XiaomiAssistantPlayback();
     private final Runnable sendAnswer = this::sendAnswer;
-    private final Runnable headsetSettled = this::activateAfterChange;
-    @Nullable
-    private BroadcastReceiver headsetReceiver;
+    private final Runnable deactivateWatchCallDevice = this::deactivateWatchCallDeviceIfIdle;
     @Nullable
     private Context receiverContext;
+    private String deactivateReason = "idle";
 
     // session handed over and not finished yet
     private volatile int activeSession = -1;
     private volatile long panelToken;
     // the band shows a loading card and waits for the assistant's answer
-    private boolean awaitingAnswer;
+    private volatile boolean awaitingAnswer;
     @Nullable
     private String answer;
     // what was said, as transcribed in the assistant's panel
@@ -129,8 +143,15 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     private final Set<String> idleTexts = new HashSet<>();
 
     public XiaomiVoiceAssistantBridge(final XiaomiSupport support) {
+        this(support, DEFAULT_HEADSET_ACTIVATOR);
+    }
+
+    @VisibleForTesting
+    XiaomiVoiceAssistantBridge(final XiaomiSupport support, final HeadsetActivator headsetActivator) {
         this.support = support;
+        this.headsetActivator = headsetActivator;
         hub.setAnswerListener(this);
+        playback.setOnRouteClosed(() -> handler.post(() -> scheduleDeactivateIfIdle("playback finished", DEACTIVATE_SETTLE_MS)));
     }
 
     private boolean playbackEnabled() {
@@ -157,13 +178,14 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
             LOG.debug("Voice session {} while session {} is handed over", sessionId, activeSession);
             return;
         }
+        activeSession = Math.max(sessionId, 0);
+        awaitingAnswer = false;
+        handler.removeCallbacks(deactivateWatchCallDevice);
         playback.stop();
         if (playbackEnabled()) {
             // the answer should start on the watch, not on the phone speaker while the watch's route opens
             playback.hold(support.getContext());
         }
-        activeSession = Math.max(sessionId, 0);
-        awaitingAnswer = false;
         answer = null;
         query = null;
         LOG.info("Handing voice session {} over to the phone assistant", sessionId);
@@ -181,59 +203,57 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
             }
             if (!launchAssistant(context)) {
                 panelSession.detach(launchedPanel);
+                clearDialog();
             }
         };
         if (device == null) {
             launch.run();
             return;
         }
-        // the assistant refuses the headset voice command unless the watch is the active call device
-        XiaomiHeadsetActivator.ensureActive(context, device.getAddress(), "voice start", launch);
+        // the assistant refuses the headset voice command unless a call device is active;
+        // activate the watch only for this session and clear it once the session/playback finishes
+        headsetActivator.ensureActive(context, device.getAddress(), "voice start", launch);
     }
 
-    /** Registers for headset changes, so that the watch is made the active call device again after reconnecting. */
+    /**
+     * Registers the watch's silent-HFP address for the assistant hook and clears any stale active-HFP state
+     * left over from an earlier session so the phone's own microphone stays unaffected while idle.
+     */
     public void attach(final Context context) {
-        if (headsetReceiver != null || context == null) {
+        if (context == null) {
             return;
         }
-        final IntentFilter filter = new IntentFilter(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
-        filter.addAction(ACTION_HEADSET_ACTIVE_DEVICE_CHANGED);
-        headsetReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(final Context c, final Intent intent) {
-                onHeadsetChanged(c, intent);
-            }
-        };
         receiverContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        // only the Bluetooth stack sends these protected broadcasts
-        ContextCompat.registerReceiver(receiverContext, headsetReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
-        // the watch may already be connected as an inactive headset, e.g. when Gadgetbridge restarted
-        handler.postDelayed(headsetSettled, ATTACH_CHECK_MS);
+        final GBDevice device = support.getDevice();
+        if (device != null && device.getType() == DeviceType.XIAOMI_WATCH_S4) {
+            hub.setMutedHfpAddress(device.getAddress());
+        }
+        scheduleDeactivateIfIdle("attach cleanup", ATTACH_CLEANUP_MS);
     }
 
-    private void onHeadsetChanged(final Context context, final Intent intent) {
-        final GBDevice device = support.getDevice();
-        if (device == null || !isEnabled()) {
-            return;
-        }
-        final BluetoothDevice changed = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-        final boolean ourConnection = BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED.equals(intent.getAction())
-                && changed != null && device.getAddress().equalsIgnoreCase(changed.getAddress())
-                && intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_CONNECTED;
-        // e.g. other earphones disconnected; Android does not fall back to a watch either
-        final boolean noneActive = ACTION_HEADSET_ACTIVE_DEVICE_CHANGED.equals(intent.getAction()) && changed == null;
-        if (!ourConnection && !noneActive) {
-            return;
-        }
-        handler.removeCallbacks(headsetSettled);
-        handler.postDelayed(headsetSettled, HEADSET_SETTLE_MS);
+    private boolean needsWatchCallDevice() {
+        return (activeSession >= 0 && !awaitingAnswer) || playback.isActive();
     }
 
-    private void activateAfterChange() {
-        final GBDevice device = support.getDevice();
-        if (device != null && receiverContext != null && isEnabled()) {
-            XiaomiHeadsetActivator.ensureActive(receiverContext, device.getAddress(), "headset change", null);
+    private void scheduleDeactivateIfIdle(final String reason, final long delayMs) {
+        if (needsWatchCallDevice()) {
+            return;
         }
+        deactivateReason = reason;
+        handler.removeCallbacks(deactivateWatchCallDevice);
+        handler.postDelayed(deactivateWatchCallDevice, delayMs);
+    }
+
+    private void deactivateWatchCallDeviceIfIdle() {
+        if (needsWatchCallDevice()) {
+            return;
+        }
+        final GBDevice device = support.getDevice();
+        final Context context = receiverContext != null ? receiverContext : support.getContext();
+        if (device == null || context == null) {
+            return;
+        }
+        headsetActivator.ensureInactive(context, device.getAddress(), deactivateReason, () -> !needsWatchCallDevice());
     }
 
     @Override
@@ -310,6 +330,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
             playback.arm(support.getContext(), device.getAddress());
         } else {
             playback.release();
+            scheduleDeactivateIfIdle("capture finished", DEACTIVATE_SETTLE_MS);
         }
         if (answer != null) {
             // already shown while the recording was still open
@@ -400,6 +421,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
         query = null;
         hub.endSession();
         activeSession = -1;
+        scheduleDeactivateIfIdle("dialog cleared", DEACTIVATE_SETTLE_MS);
     }
 
     private static boolean launchAssistant(final Context context) {
@@ -416,21 +438,20 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     }
 
     public void dispose() {
-        if (headsetReceiver != null && receiverContext != null) {
-            try {
-                receiverContext.unregisterReceiver(headsetReceiver);
-            } catch (final IllegalArgumentException e) {
-                LOG.warn("Headset receiver was not registered", e);
-            }
-        }
-        headsetReceiver = null;
+        final Context context = receiverContext != null ? receiverContext : support.getContext();
+        receiverContext = null;
         panelSession.detach(panelToken);
-        playback.stop();
-        handler.removeCallbacksAndMessages(null);
         activeSession = -1;
         awaitingAnswer = false;
+        playback.stop();
+        handler.removeCallbacksAndMessages(null);
         hub.endSession();
         hub.setAnswerListener(null);
+        hub.setMutedHfpAddress(null);
+        final GBDevice device = support.getDevice();
+        if (device != null && context != null) {
+            headsetActivator.ensureInactive(context, device.getAddress(), "dispose", () -> true);
+        }
     }
 
     private static AivsInstruction.Builder instruction(final int resultType, final int session) {

@@ -53,7 +53,7 @@
 - 设备时间同步代码(100+ 处)都通过 `TimeZone.getDefault()` / `Calendar.getInstance()` / `ZoneId.systemDefault()` 取时区,所以覆盖进程默认时区即可让所有设备生效,不要逐个设备改.
 - Android 在系统时区变化时会对 app 进程调用 `TimeZone.setDefault(null)` 重置覆盖,因此必须在时区变更广播和每次同步时间前重新 `AppTimeZone.apply()`.
 
-- 手表类蓝牙设备不会被 Android 自动设为活动通话设备，HFP 每次重连都会丢失。用音频输出里的 BT SCO 判断是否活动；root 下 app_process 调 setActiveDevice 前须 prepareMainLooper 并反射 `BluetoothFrameworkInitializer.setBluetoothServiceManager`。
+- 手表类蓝牙设备不会被 Android 自动设为活动通话设备，且**严禁在空闲期长期将 S4 设为活动 HFP 设备**（会向 AudioPolicy 暴露 S4 静音 `bt-sco-mic`，导致手机端语音助手与通话类 App 在约 0.7 s 内切走内置麦到静音手表麦或被远端断开）。仅在手表发起语音会话期间按需 `setActiveDevice(..., ACTIVE_DEVICE_PHONE_CALL)`，并在会话与手表播报结束后调用 `removeActiveDevice(ACTIVE_DEVICE_PHONE_CALL)` 释放；root 下 `app_process` 调蓝牙 API 前须 `prepareMainLooper` 并反射 `BluetoothFrameworkInitializer.setBluetoothServiceManager`。
 - K70 的 logcat 被 clash 通知每秒刷屏，GB 语音日志几分钟就被冲掉；排查时实时 `adb logcat --pid` 抓取。
 - K70 + S4 上 HFP 语音识别模式接通但麦克风上行全零，模拟通话模式被远端断开。此前 SCO 在小爱开始录音后接通还中断过 SPP 收音。手机助手使用 SPP PCM 注入，2026.11.14 已支持停止收音后经 SCO 播报 Gemini 原声。
 - 不使用 `uiautomator dump` 抓 K70 界面，它会使已启用的 Switch Access 服务重连并弹出设置向导。UI 验收使用截图或现有 hook。

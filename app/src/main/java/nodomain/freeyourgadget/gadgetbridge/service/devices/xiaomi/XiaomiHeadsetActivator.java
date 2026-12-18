@@ -41,21 +41,24 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
- * Keeps the watch the phone's active call device, so that the phone assistant accepts the watch as headset.
+ * Temporarily makes the watch the phone's active call device during a watch-initiated voice assistant session,
+ * and clears it again once the session (and optional watch playback) finishes.
  * <p>
  * Android never makes a connected wrist watch the active HFP device on its own (AOSP ActiveDeviceManager skips
- * devices of class WEARABLE_WRIST_WATCH), so after every HFP reconnection the watch stays connected but inactive.
- * The assistant's {@code ACTION_VOICE_COMMAND} entry then refuses to start because "no Bluetooth headset" is
- * connected. Only privileged callers may choose the active device, so this runs {@link BluetoothActiveDeviceTool}
- * as root. Nothing is changed while another headset is the active call device.
+ * devices of class WEARABLE_WRIST_WATCH). Keeping a watch permanently active breaks the phone's own microphone
+ * in voice assistants and communication apps because Android routes BT SCO mic to the watch whose HFP uplink is
+ * silent outside real calls (and disconnects virtual calls). Therefore the watch is activated only on demand for
+ * a watch voice request and deactivated as soon as it is no longer needed. Nothing is changed while another
+ * headset is active or during a real call.
  */
 final class XiaomiHeadsetActivator {
     private static final Logger LOG = LoggerFactory.getLogger(XiaomiHeadsetActivator.class);
 
     private static final long ROOT_TIMEOUT_MS = 10000;
-    // Audio routing adds the SCO device shortly after the Bluetooth stack switched the active device.
+    // Audio routing adds/removes the SCO device shortly after the Bluetooth stack switched the active device.
     private static final long ROUTE_WAIT_MS = 1500;
     private static final long ROUTE_POLL_MS = 100;
 
@@ -96,6 +99,22 @@ final class XiaomiHeadsetActivator {
         });
     }
 
+    /**
+     * Checks in the background and clears the active call device if it is still this watch and {@code shouldProceed}
+     * still permits it.
+     */
+    static void ensureInactive(final Context context, final String address, final String reason,
+                               @Nullable final BooleanSupplier shouldProceed) {
+        final Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        EXECUTOR.execute(() -> {
+            try {
+                ensureInactiveBlocking(appContext, address, reason, shouldProceed);
+            } catch (final RuntimeException e) {
+                LOG.warn("{}: could not clear the active call device", reason, e);
+            }
+        });
+    }
+
     private static void ensureActiveBlocking(final Context context, final String address, final String reason) {
         final AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio == null || !BluetoothAdapter.checkBluetoothAddress(address)) {
@@ -115,8 +134,8 @@ final class XiaomiHeadsetActivator {
             LOG.debug("{}: watch is not connected as headset", reason);
             return;
         }
-        LOG.info("{}: watch is connected as headset but no call device is active, activating it as root", reason);
-        if (!runAsRoot(context, address)) {
+        LOG.info("{}: watch is connected as headset and needed for voice session, activating it as root", reason);
+        if (!runAsRoot(context, buildRootScript(context.getApplicationInfo().sourceDir, address), "activate")) {
             return;
         }
         final long until = SystemClock.elapsedRealtime() + ROUTE_WAIT_MS;
@@ -124,6 +143,36 @@ final class XiaomiHeadsetActivator {
             SystemClock.sleep(ROUTE_POLL_MS);
         }
         LOG.info("{}: watch call device state after activation {}", reason, state(audio, address));
+    }
+
+    private static void ensureInactiveBlocking(final Context context, final String address, final String reason,
+                                               @Nullable final BooleanSupplier shouldProceed) {
+        if (shouldProceed != null && !shouldProceed.getAsBoolean()) {
+            LOG.debug("{}: skipping watch deactivation because a session is active", reason);
+            return;
+        }
+        final AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio == null || !BluetoothAdapter.checkBluetoothAddress(address)) {
+            return;
+        }
+        final State state = state(audio, address);
+        if (state != State.ACTIVE) {
+            LOG.debug("{}: watch call device state {}, nothing to clear", reason, state);
+            return;
+        }
+        if (audio.getMode() != AudioManager.MODE_NORMAL) {
+            LOG.debug("{}: audio mode {}, leaving the active call device alone", reason, audio.getMode());
+            return;
+        }
+        LOG.info("{}: clearing watch as active call device so phone microphone stays unaffected", reason);
+        if (!runAsRoot(context, buildClearRootScript(context.getApplicationInfo().sourceDir, address), "clear")) {
+            return;
+        }
+        final long until = SystemClock.elapsedRealtime() + ROUTE_WAIT_MS;
+        while (state(audio, address) == State.ACTIVE && SystemClock.elapsedRealtime() < until) {
+            SystemClock.sleep(ROUTE_POLL_MS);
+        }
+        LOG.info("{}: watch call device state after deactivation {}", reason, state(audio, address));
     }
 
     /** Only the active HFP device is offered to audio routing as SCO output, so no special permission is needed. */
@@ -174,17 +223,27 @@ final class XiaomiHeadsetActivator {
                 + BluetoothActiveDeviceTool.class.getName() + " " + address + "\n";
     }
 
-    private static boolean runAsRoot(final Context context, final String address) {
-        final String script = buildRootScript(context.getApplicationInfo().sourceDir, address);
+    @VisibleForTesting
+    @Nullable
+    static String buildClearRootScript(final String apkPath, final String address) {
+        if (apkPath == null || apkPath.isEmpty() || apkPath.contains("'") || apkPath.contains("\n")
+                || !BluetoothAdapter.checkBluetoothAddress(address)) {
+            return null;
+        }
+        return "CLASSPATH='" + apkPath + "' exec app_process /system/bin "
+                + BluetoothActiveDeviceTool.class.getName() + " " + BluetoothActiveDeviceTool.CMD_CLEAR + " " + address + "\n";
+    }
+
+    private static boolean runAsRoot(final Context context, @Nullable final String script, final String action) {
         if (script == null) {
-            LOG.warn("Unexpected APK path or address, not activating the watch");
+            LOG.warn("Unexpected APK path or address, cannot {} the watch call device", action);
             return false;
         }
         final Process process;
         try {
             process = new ProcessBuilder("su").redirectErrorStream(true).start();
         } catch (final IOException e) {
-            LOG.warn("Root is not available, cannot make the watch the active call device", e);
+            LOG.warn("Root is not available, cannot {} the watch call device", action, e);
             return false;
         }
         try {
@@ -195,7 +254,7 @@ final class XiaomiHeadsetActivator {
             final int status;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!process.waitFor(ROOT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                    LOG.warn("Making the watch the active call device timed out");
+                    LOG.warn("Watch call device {} timed out", action);
                     return false;
                 }
                 status = process.exitValue();
@@ -211,10 +270,10 @@ final class XiaomiHeadsetActivator {
                 }
             }
             if (status == BluetoothActiveDeviceTool.EXIT_OK) {
-                LOG.info("Made the watch the active call device");
+                LOG.info("Watch call device {} succeeded: {}", action, output.toString().trim());
                 return true;
             }
-            LOG.warn("Could not make the watch the active call device, status {}: {}", status, output.toString().trim());
+            LOG.warn("Watch call device {} failed, status {}: {}", action, status, output.toString().trim());
             return false;
         } catch (final IOException e) {
             LOG.warn("Could not run the root helper", e);

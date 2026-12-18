@@ -27,12 +27,17 @@
 
 ## 活动通话设备
 
-- 根因：AOSP `ActiveDeviceManager` 在 HFP 连接时跳过 WEARABLE_WRIST_WATCH 类设备，不把手表设为活动设备。S4 的设备类为 `0x280704`（腕表）。走出范围、蓝牙重启、开关通话权限或手机重启都会让 HFP 重连，之后 S4 一直是 Connected 但 Active=null，Google `ACTION_VOICE_COMMAND` 报没有蓝牙耳机并拒绝。2026-11-19 复现时，Telecom 日志显示 17:34 两次断开重连，`activeBluetoothDevice` 均为 null。
-- 检测无需特权：只有活动 HFP 设备会进入音频策略的 `TYPE_BLUETOOTH_SCO` 输出。`XiaomiHeadsetActivator.state()` 读 `AudioManager.getDevices(OUTPUTS)`，区分本表活动、其它耳机活动和无活动设备三种状态。
-- 恢复需要特权：`BluetoothAdapter.setActiveDevice(device, ACTIVE_DEVICE_PHONE_CALL)` 是系统 API。通过 `su` 用本 APK 作为 CLASSPATH 运行 `app_process`，入口为 `BluetoothActiveDeviceTool`。app_process 中没有 ActivityThread，Android 13+ 须先 `Looper.prepareMainLooper()` 并反射调用 `BluetoothFrameworkInitializer.setBluetoothServiceManager`，否则 `getDefaultAdapter()` 返回 null 或在 Handler 构造时抛 NPE。release 构建的 proguard 规则保留该入口。
-- 触发时机（仅在「使用手机语音助手」开启时）：本表 HFP 变为已连接、系统广播活动设备变为空（各延迟 2 秒，等待系统自身的选择）、连接后 10 秒补查一次（应对 GB 重启时 HFP 早已连上），以及每次手表 START 拉起助手之前。已经活动时只读一次音频设备列表，不调用 root。
-- 不抢占：其它耳机为活动通话设备时不改动；音频模式不是 MODE_NORMAL（通话中）时不改动，避免用户在通话中把声音切回手机后被拉回手表。没有 root 时只记日志，助手仍照常拉起。
-- 2026.11.15 实测：GB 重启 10 秒后检测到 Active=null，0.8 秒内恢复，HeadsetService 与音频策略均出现 S4。用 root 清空活动设备后 2 秒内自动恢复。用户长按 S4 后 Gemini 唤起并回答。
+- 根因：AOSP `ActiveDeviceManager` 在 HFP 连接时跳过 `WEARABLE_WRIST_WATCH` 类设备，不把手表设为活动设备。S4 的设备类为 `0x280704`（腕表）。如果 S4 一直处于 Connected 但 Active=null，手表唤醒时发起的 Google `ACTION_VOICE_COMMAND` 会报没有蓝牙耳机并拒绝，且手表播报的 `startVoiceRecognition(S4)` 也要求 S4 是活动 HFP 设备。
+- **长期激活的副作用（2026-12-18 实机复现）**：早期 `2026.11.15/code271` 在重连/空闲时把 S4 永久设为活动通话设备后，Android `AudioPolicy` 会把 `BT SCO Headset Mic (C4:57:81:3B:DE:6F)` 持续暴露为系统可用输入设备。用户在手机上直接唤醒 Google 助手时，系统刚打开内置麦克风（`PAL_DEVICE_IN_HANDSET_MIC`）约 33 ms 后，Google 进程就会调用 `HeadsetService.startVoiceRecognition(S4)`，并在约 0.7 s 后关闭手机麦克风切到 S4 的 `bt-sco-mic`——而 S4 语音识别 SCO 上行全为零（-120 dBFS），虚拟通话模式又会被手表远端断开，导致手机麦克风不可靠（尤其是语音助手）。
+- **按需激活、用完即撤（2026.12.18/code285）**：
+  - 检测无需特权：只有活动 HFP 设备会进入音频策略的 `TYPE_BLUETOOTH_SCO` 输出。`XiaomiHeadsetActivator.state()` 读 `AudioManager.getDevices(OUTPUTS)`，区分本表活动、其它耳机活动和无活动设备三种状态。
+  - 特权操作：`BluetoothActiveDeviceTool` 支持 `<MAC>`（`setActiveDevice(..., ACTIVE_DEVICE_PHONE_CALL)`）和 `clear <MAC>`（先经 `getActiveDevices(HEADSET)` 核对当前活动设备确为本表、不含其它耳机后再调 `removeActiveDevice(ACTIVE_DEVICE_PHONE_CALL)`）。app_process 中没有 ActivityThread，Android 13+ 须先 `Looper.prepareMainLooper()` 并反射调用 `BluetoothFrameworkInitializer.setBluetoothServiceManager`。release 构建的 proguard 规则保留该入口。
+  - 触发与释放时机：
+    - 平时不再监听 HFP 重连去自动抢占活动通话设备；`attach()` 后延迟 2 秒清理旧版/异常退出残留的手表活动状态。
+    - 仅在手表发起语音会话（`onVoiceStart`）时，若无其它耳机活动且 `MODE_NORMAL`，按需将 S4 设为活动通话设备，随后拉起 `ACTION_VOICE_COMMAND`（期间 SPP 音频已在 `VoiceMicHub` 缓冲，不丢字）。
+    - 未开启手表播报时，在停麦进入 `awaitAnswer` 后延迟 300 ms 释放；开启手表播报时，保持到 `XiaomiAssistantPlayback` 路由关闭后再延迟 300 ms 释放；`QUIT` 取消、`launchAssistant` 失败与 `dispose()` 均触发释放，且与激活共用单线程 `EXECUTOR` 并由 `needsWatchCallDevice()` 门控，防止连续唤醒竞态。
+  - 不抢占/不误伤：其它耳机为活动通话设备或 `audio.getMode() != MODE_NORMAL`（通话中）时不激活也不释放。
+  - Google 进程侧兜底：`attach()` 将 S4 地址注册到 `VoiceMicHub.mutedHfpAddress` 并随 `METHOD_IS_ACTIVE` 返回；`VoiceMicHook` 拦截 `BluetoothHeadset.startVoiceRecognition` 时，除手表语音会话期间外，对托管的静音 HFP 手表也一律拒绝，防止播报窗口或手动激活时手机端 Google 助手录到静音麦。
 
 ## 取消会话
 

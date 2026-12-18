@@ -31,6 +31,8 @@ public final class VoiceMicContract {
     /** {@code ContentResolver.call} method: whether a band voice session is handed over; result key {@link #KEY_ACTIVE}. */
     public static final String METHOD_IS_ACTIVE = "is_active";
     public static final String KEY_ACTIVE = "active";
+    /** Optional Bluetooth MAC of a connected watch whose HFP voice-recognition mic is silent and should never be opened by the assistant. */
+    public static final String KEY_MUTED_HFP_ADDRESS = "muted_hfp_address";
     /** {@code ContentResolver.call} method: the assistant shows an answer text, passed as arg. */
     public static final String METHOD_ANSWER = "answer";
     /** View id (entry name) of the assistant's answer text in the Google app's floating panel. */

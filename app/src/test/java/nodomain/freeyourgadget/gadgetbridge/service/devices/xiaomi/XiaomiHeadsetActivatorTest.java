@@ -60,4 +60,19 @@ public class XiaomiHeadsetActivatorTest extends TestBase {
         Assert.assertNull(XiaomiHeadsetActivator.buildRootScript("/data/app/base.apk", "C4:57:81:3B:DE:6F; reboot"));
         Assert.assertNull(XiaomiHeadsetActivator.buildRootScript(null, WATCH));
     }
+
+    @Test
+    public void clearRootScriptRunsClearCommandFromTheApk() {
+        Assert.assertEquals("CLASSPATH='/data/app/~~a==/nodomain.freeyourgadget.gadgetbridge-b==/base.apk' exec app_process /system/bin "
+                        + "nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.BluetoothActiveDeviceTool clear " + WATCH + "\n",
+                XiaomiHeadsetActivator.buildClearRootScript(
+                        "/data/app/~~a==/nodomain.freeyourgadget.gadgetbridge-b==/base.apk", WATCH));
+    }
+
+    @Test
+    public void clearRootScriptRejectsShellInput() {
+        Assert.assertNull(XiaomiHeadsetActivator.buildClearRootScript("/data/app/x'; reboot; '/base.apk", WATCH));
+        Assert.assertNull(XiaomiHeadsetActivator.buildClearRootScript("/data/app/base.apk", "C4:57:81:3B:DE:6F; reboot"));
+        Assert.assertNull(XiaomiHeadsetActivator.buildClearRootScript(null, WATCH));
+    }
 }

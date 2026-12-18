@@ -122,7 +122,12 @@ public class VoiceMicProvider extends ContentProvider {
             }
         } else if (VoiceMicContract.METHOD_IS_ACTIVE.equals(method)) {
             final Bundle result = new Bundle();
-            result.putBoolean(VoiceMicContract.KEY_ACTIVE, VoiceMicHub.getInstance().isActive());
+            final VoiceMicHub hub = VoiceMicHub.getInstance();
+            result.putBoolean(VoiceMicContract.KEY_ACTIVE, hub.isActive());
+            final String mutedAddress = hub.getMutedHfpAddress();
+            if (mutedAddress != null) {
+                result.putString(VoiceMicContract.KEY_MUTED_HFP_ADDRESS, mutedAddress);
+            }
             return result;
         }
         return null;

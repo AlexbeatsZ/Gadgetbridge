@@ -127,6 +127,8 @@ public final class VoiceMicHub {
     private final ByteArrayOutputStream sessionAudio = new ByteArrayOutputStream();
     private boolean active;
     @Nullable
+    private volatile String mutedHfpAddress;
+    @Nullable
     private Writer writer;
     @Nullable
     private Listener listener;
@@ -135,6 +137,15 @@ public final class VoiceMicHub {
 
     public static VoiceMicHub getInstance() {
         return INSTANCE;
+    }
+
+    public void setMutedHfpAddress(@Nullable final String address) {
+        mutedHfpAddress = address;
+    }
+
+    @Nullable
+    public String getMutedHfpAddress() {
+        return mutedHfpAddress;
     }
 
     public synchronized void startSession(@Nullable final Listener listener) {

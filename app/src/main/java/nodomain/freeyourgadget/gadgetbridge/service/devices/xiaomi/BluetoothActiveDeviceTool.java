@@ -18,13 +18,15 @@ package nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothProfile;
 import android.os.Looper;
 
 import java.lang.reflect.Method;
+import java.util.List;
 
 /**
  * Runs as root through {@code app_process} with this APK as class path, see {@link XiaomiHeadsetActivator}.
- * Makes a connected Bluetooth headset the active phone call device, which only privileged callers may do.
+ * Sets or clears a connected Bluetooth headset as the active phone call device, which only privileged callers may do.
  * <p>
  * Keep this class free of Gadgetbridge state, loggers and other static initialization: it runs outside the
  * app, without an application context.
@@ -33,6 +35,8 @@ public final class BluetoothActiveDeviceTool {
     static final int EXIT_OK = 0;
     static final int EXIT_FAILED = 1;
     static final int EXIT_USAGE = 2;
+
+    static final String CMD_CLEAR = "clear";
 
     // BluetoothAdapter.ACTIVE_DEVICE_PHONE_CALL, a system API
     private static final int ACTIVE_DEVICE_PHONE_CALL = 1;
@@ -44,17 +48,21 @@ public final class BluetoothActiveDeviceTool {
     public static void main(final String[] args) {
         int status = EXIT_FAILED;
         try {
-            if (args.length != 1 || !BluetoothAdapter.checkBluetoothAddress(args[0])) {
+            final boolean clear = args.length == 2 && CMD_CLEAR.equals(args[0]);
+            final String address = clear ? args[1] : (args.length == 1 ? args[0] : null);
+            if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)) {
                 status = EXIT_USAGE;
             } else {
                 initBluetoothFramework();
                 final BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
                 if (adapter == null) {
                     System.out.println("no Bluetooth adapter");
+                } else if (clear) {
+                    status = clearIfMatching(adapter, address);
                 } else {
                     final Object result = BluetoothAdapter.class
                             .getMethod("setActiveDevice", BluetoothDevice.class, int.class)
-                            .invoke(adapter, adapter.getRemoteDevice(args[0]), ACTIVE_DEVICE_PHONE_CALL);
+                            .invoke(adapter, adapter.getRemoteDevice(address), ACTIVE_DEVICE_PHONE_CALL);
                     System.out.println("setActiveDevice=" + result);
                     if (Boolean.TRUE.equals(result)) {
                         status = EXIT_OK;
@@ -66,6 +74,41 @@ public final class BluetoothActiveDeviceTool {
         }
         // the Bluetooth binder keeps the process alive otherwise
         System.exit(status);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static int clearIfMatching(final BluetoothAdapter adapter, final String address) throws ReflectiveOperationException {
+        try {
+            final Object activeObj = BluetoothAdapter.class
+                    .getMethod("getActiveDevices", int.class)
+                    .invoke(adapter, BluetoothProfile.HEADSET);
+            if (activeObj instanceof List) {
+                boolean matched = false;
+                for (final Object item : (List<Object>) activeObj) {
+                    if (!(item instanceof BluetoothDevice)) {
+                        continue;
+                    }
+                    final String activeAddr = ((BluetoothDevice) item).getAddress();
+                    if (address.equalsIgnoreCase(activeAddr)) {
+                        matched = true;
+                    } else if (activeAddr != null) {
+                        System.out.println("skip clear: another headset is active (" + activeAddr + ")");
+                        return EXIT_OK;
+                    }
+                }
+                if (!matched) {
+                    System.out.println("skip clear: target is not active");
+                    return EXIT_OK;
+                }
+            }
+        } catch (final NoSuchMethodException ignored) {
+            // older Android versions rely on the caller's AudioManager state check
+        }
+        final Object result = BluetoothAdapter.class
+                .getMethod("removeActiveDevice", int.class)
+                .invoke(adapter, ACTIVE_DEVICE_PHONE_CALL);
+        System.out.println("removeActiveDevice=" + result);
+        return Boolean.TRUE.equals(result) ? EXIT_OK : EXIT_FAILED;
     }
 
     /**

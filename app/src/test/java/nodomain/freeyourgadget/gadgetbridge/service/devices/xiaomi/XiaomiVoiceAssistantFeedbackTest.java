@@ -28,7 +28,9 @@ import org.mockito.ArgumentCaptor;
 import org.robolectric.annotation.Config;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
@@ -44,6 +46,7 @@ import nodomain.freeyourgadget.gadgetbridge.test.TestBase;
 public class XiaomiVoiceAssistantFeedbackTest extends TestBase {
     private XiaomiSupport support;
     private XiaomiVoiceAssistantBridge bridge;
+    private RecordingHeadsetActivator activator;
     private final VoiceMicHub hub = VoiceMicHub.getInstance();
 
     @Before
@@ -56,7 +59,8 @@ public class XiaomiVoiceAssistantFeedbackTest extends TestBase {
         support = mock(XiaomiSupport.class);
         when(support.getDevice()).thenReturn(device);
         when(support.getContext()).thenReturn(getContext());
-        bridge = new XiaomiVoiceAssistantBridge(support);
+        activator = new RecordingHeadsetActivator();
+        bridge = new XiaomiVoiceAssistantBridge(support, activator);
     }
 
     @After
@@ -290,6 +294,92 @@ public class XiaomiVoiceAssistantFeedbackTest extends TestBase {
         assertFalse(panel.isCancelled(token));
         final long nextToken = panel.attach();
         assertTrue(nextToken != token && nextToken != 0);
+    }
+
+    @Test
+    public void attachClearsStaleWatchCallDeviceAndRegistersMutedAddress() {
+        bridge.attach(getContext());
+        assertEquals("C4:57:81:00:00:02", hub.getMutedHfpAddress());
+        assertTrue(activator.activatedReasons.isEmpty());
+        advance(XiaomiVoiceAssistantBridge.ATTACH_CLEANUP_MS);
+        assertEquals(List.of("attach cleanup"), activator.deactivatedReasons);
+        assertTrue(activator.activatedReasons.isEmpty());
+    }
+
+    @Test
+    public void watchCallDeviceActivatesOnStartAndClearsAfterCaptureWithoutPlayback() {
+        bridge.onVoiceStart(0);
+        assertEquals(List.of("voice start"), activator.activatedReasons);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+
+        bridge.onAssistantStoppedListening();
+        advance(1500);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertEquals(List.of("capture finished"), activator.deactivatedReasons);
+    }
+
+    @Test
+    @Config(sdk = 35)
+    public void watchCallDeviceStaysActiveUntilPlaybackRouteCloses() {
+        final ReplyHeadset headset = new ReplyHeadset();
+        bridge.onVoiceStart(0);
+        assertEquals(List.of("voice start"), activator.activatedReasons);
+
+        bridge.onAssistantStoppedListening();
+        advance(1500);
+        advance(450);
+        headset.deliverProxy();
+        hub.onPlaybackChanged("reply", true);
+        hub.onAnswer("回答");
+        advance(1500);
+        // Text answer finished the dialog, but playback is still open on the watch.
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+
+        hub.onPlaybackChanged("reply", false);
+        advance(800);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertEquals(List.of("playback finished"), activator.deactivatedReasons);
+    }
+
+    @Test
+    public void quitClearsWatchCallDeviceAndNextStartCancelsPendingClear() {
+        bridge.onVoiceStart(0);
+        bridge.onVoiceEnd(0, true);
+        advance(0);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+        // Starting a new request before the settle delay cancels the pending deactivation.
+        bridge.onVoiceStart(1);
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertTrue(activator.deactivatedReasons.isEmpty());
+
+        bridge.onVoiceEnd(1, true);
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertEquals(List.of("dialog cleared"), activator.deactivatedReasons);
+    }
+
+    private static final class RecordingHeadsetActivator implements XiaomiVoiceAssistantBridge.HeadsetActivator {
+        final List<String> activatedReasons = new ArrayList<>();
+        final List<String> deactivatedReasons = new ArrayList<>();
+
+        @Override
+        public void ensureActive(final Context context, final String address, final String reason,
+                                 final Runnable then) {
+            activatedReasons.add(reason);
+            if (then != null) {
+                then.run();
+            }
+        }
+
+        @Override
+        public void ensureInactive(final Context context, final String address, final String reason,
+                                   final BooleanSupplier shouldProceed) {
+            if (shouldProceed == null || shouldProceed.getAsBoolean()) {
+                deactivatedReasons.add(reason);
+            }
+        }
     }
 
     private final class ReplyHeadset {

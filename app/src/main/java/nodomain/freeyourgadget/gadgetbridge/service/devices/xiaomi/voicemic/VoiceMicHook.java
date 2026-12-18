@@ -99,14 +99,17 @@ public class VoiceMicHook implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(AudioRecord.class, "release", stop);
 
         // The band's headset microphone is silent outside calls, and opening its headset audio while the band's
-        // own assistant captures cuts the band's voice stream. During a session the assistant is refused the
-        // headset; it then records from the phone microphone, which is replaced anyway.
+        // own assistant captures cuts the band's voice stream. Refuse headset voice recognition during a band
+        // voice session, and always refuse it for a managed watch whose HFP uplink is silent so phone-side
+        // assistant requests never get hijacked to a dead Bluetooth mic.
         XposedHelpers.findAndHookMethod(BluetoothHeadset.class, "startVoiceRecognition", BluetoothDevice.class,
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(final MethodHookParam param) {
-                        if (sessionActive()) {
-                            log("refused headset voice recognition during a band voice session");
+                        final BluetoothDevice device = (BluetoothDevice) param.args[0];
+                        final String reason = refuseHeadsetVoiceRecognitionReason(device);
+                        if (reason != null) {
+                            log("refused headset voice recognition (" + reason + ")");
                             param.setResult(false);
                         }
                     }
@@ -508,16 +511,26 @@ public class VoiceMicHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean sessionActive() {
+    private static String refuseHeadsetVoiceRecognitionReason(final BluetoothDevice device) {
         final Context context = AndroidAppHelper.currentApplication();
         if (context == null) {
-            return false;
+            return null;
         }
         try {
             final Bundle result = context.getContentResolver().call(streamUri(), VoiceMicContract.METHOD_IS_ACTIVE, null, null);
-            return result != null && result.getBoolean(VoiceMicContract.KEY_ACTIVE);
+            if (result == null) {
+                return null;
+            }
+            if (result.getBoolean(VoiceMicContract.KEY_ACTIVE)) {
+                return "band voice session active";
+            }
+            final String mutedAddress = result.getString(VoiceMicContract.KEY_MUTED_HFP_ADDRESS);
+            if (device != null && mutedAddress != null && mutedAddress.equalsIgnoreCase(device.getAddress())) {
+                return "silent watch HFP mic " + mutedAddress;
+            }
+            return null;
         } catch (final Throwable t) {
-            return false;
+            return null;
         }
     }
 

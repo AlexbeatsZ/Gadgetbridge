@@ -29,6 +29,7 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import org.slf4j.Logger;
@@ -60,6 +61,16 @@ final class XiaomiAssistantPlayback implements VoiceMicHub.PlaybackListener {
     private final Runnable stopAtLimit = this::stop;
     private Route route;
     private Context holdContext;
+    @Nullable
+    private Runnable onRouteClosed;
+
+    synchronized void setOnRouteClosed(@Nullable final Runnable listener) {
+        onRouteClosed = listener;
+    }
+
+    synchronized boolean isActive() {
+        return route != null;
+    }
 
     /**
      * Asks the assistant's processes to hold its speech until the watch's audio route is open. Only band requests
@@ -122,34 +133,42 @@ final class XiaomiAssistantPlayback implements VoiceMicHub.PlaybackListener {
     }
 
     /** Returns whether a reply was still waiting for or using the audio route. Releases any speech hold. */
-    synchronized boolean stop() {
+    boolean stop() {
         release();
         return stopRoute();
     }
 
-    private synchronized boolean stopRoute() {
-        final Route previous = route;
-        if (previous == null) {
-            return false;
-        }
-        route = null;
-        previous.unregisterAudioState();
-        hub.clearPlaybackListener(this);
-        handler.removeCallbacks(previous.open);
-        handler.removeCallbacks(previous.ready);
-        handler.removeCallbacks(stopWhenIdle);
-        handler.removeCallbacks(stopAtLimit);
-        tracks.clear();
-        if (previous.headset != null) {
-            try {
-                if (previous.openedSco) {
-                    previous.headset.stopVoiceRecognition(previous.device);
-                    LOG.info("Released SCO for the watch assistant reply");
-                }
-            } catch (final RuntimeException e) {
-                LOG.warn("Could not close SCO for the watch assistant reply", e);
+    private boolean stopRoute() {
+        final Route previous;
+        final Runnable closedListener;
+        synchronized (this) {
+            previous = route;
+            if (previous == null) {
+                return false;
             }
-            closeProfile(previous.adapter, previous.headset);
+            route = null;
+            closedListener = onRouteClosed;
+            previous.unregisterAudioState();
+            hub.clearPlaybackListener(this);
+            handler.removeCallbacks(previous.open);
+            handler.removeCallbacks(previous.ready);
+            handler.removeCallbacks(stopWhenIdle);
+            handler.removeCallbacks(stopAtLimit);
+            tracks.clear();
+            if (previous.headset != null) {
+                try {
+                    if (previous.openedSco) {
+                        previous.headset.stopVoiceRecognition(previous.device);
+                        LOG.info("Released SCO for the watch assistant reply");
+                    }
+                } catch (final RuntimeException e) {
+                    LOG.warn("Could not close SCO for the watch assistant reply", e);
+                }
+                closeProfile(previous.adapter, previous.headset);
+            }
+        }
+        if (closedListener != null) {
+            closedListener.run();
         }
         return true;
     }
