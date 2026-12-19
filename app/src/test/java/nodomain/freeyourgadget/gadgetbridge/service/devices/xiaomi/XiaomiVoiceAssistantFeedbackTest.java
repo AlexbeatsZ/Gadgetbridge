@@ -77,6 +77,26 @@ public class XiaomiVoiceAssistantFeedbackTest extends TestBase {
     }
 
     @Test
+    public void geminiListPlaceholdersBecomeSeparateNumberedHeadings() {
+        startAndStopListening();
+        hub.onAnswer("月球是地球唯一的天然卫星。\n\u200B基本特征： 月球直径约为地球的四分之一。"
+                + "\n\u200B潮汐锁定： 月球的自转周期与公转周期相同。"
+                + "\n\u200B对地球的影响： 月球的引力是潮汐的主要成因。");
+        advance(1500);
+        assertEquals("月球是地球唯一的天然卫星。\n\n【1. 基本特征】\n\n月球直径约为地球的四分之一。"
+                + "\n\n【2. 潮汐锁定】\n\n月球的自转周期与公转周期相同。"
+                + "\n\n【3. 对地球的影响】\n\n月球的引力是潮汐的主要成因。", answerTexts().get(0));
+    }
+
+    @Test
+    public void listFormattingPreservesTimesNumbersAndFencedCode() {
+        startAndStopListening();
+        hub.onAnswer("- \u200B07:30 出发\n\n4. 交通：地铁\n```\n- 示例：正文\n```");
+        advance(1500);
+        assertEquals("• 07:30 出发\n\n【4. 交通】\n\n地铁\n```\n- 示例：正文\n```", answerTexts().get(0));
+    }
+
+    @Test
     public void streamingCardSendsLatestSnapshotOnce() {
         startAndStopListening();
         hub.onAnswer("闹钟");

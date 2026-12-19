@@ -32,6 +32,8 @@ import org.slf4j.LoggerFactory;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
 import nodomain.freeyourgadget.gadgetbridge.R;
@@ -423,13 +425,60 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
         });
     }
 
+    // Gemini can draw list markers with custom spans, leaving only a zero-width space
+    // in the exported text. A single newline is a soft break on the S4.
+    private static final Pattern ITEM = Pattern.compile(
+            "^((?:- +)?\u200B+ *|- +|([0-9]{1,3})[.)、] +)(.+)$");
+    private static final Pattern CAPTION = Pattern.compile(
+            "^([\\p{L}][\\p{L}\\p{N} ·、（）()\\-]{0,17})(?:： *|: +)(.+)$");
+
+    private static String formatWatchAnswer(final String raw) {
+        final StringBuilder result = new StringBuilder();
+        int index = 0;
+        boolean fenced = false;
+        for (final String line : raw.split("\n", -1)) {
+            final String trimmed = line.trim();
+            if (trimmed.startsWith("```")) {
+                fenced = !fenced;
+            }
+            final Matcher item = ITEM.matcher(trimmed);
+            if (fenced || !item.matches()) {
+                result.append(line).append('\n');
+                if (!trimmed.isEmpty()) {
+                    index = 0;
+                }
+                continue;
+            }
+
+            if (result.length() > 1 && result.charAt(result.length() - 2) != '\n') {
+                result.append('\n');
+            }
+            final String body = item.group(3);
+            index = item.group(2) == null ? index + 1 : Integer.parseInt(item.group(2));
+            final Matcher caption = CAPTION.matcher(body);
+            if (caption.matches()) {
+                result.append('【').append(index).append(". ").append(caption.group(1).trim())
+                        .append("】\n\n").append(caption.group(2));
+            } else if (item.group(1).contains("\u200B")) {
+                result.append("• ").append(body);
+            } else {
+                result.append(line);
+            }
+            result.append('\n');
+        }
+        return result.toString().trim();
+    }
+
     private void sendAnswer() {
         if (activeSession < 0 || answer == null) {
             return;
         }
-        final int end = answer.offsetByCodePoints(0,
-                Math.min(answer.codePointCount(0, answer.length()), MAX_ANSWER_CHARS));
-        final String text = answer.substring(0, end);
+        final GBDevice device = support.getDevice();
+        final String formatted = device != null && device.getType() == DeviceType.XIAOMI_WATCH_S4
+                ? formatWatchAnswer(answer) : answer;
+        final int end = formatted.offsetByCodePoints(0,
+                Math.min(formatted.codePointCount(0, formatted.length()), MAX_ANSWER_CHARS));
+        final String text = formatted.substring(0, end);
         LOG.info("Sending the assistant's answer to the band, {} chars", text.length());
         support.sendCommand("aivs answer", buildAnswerCommand(activeSession, text));
         support.sendCommand("aivs answer end", aivsCommand(AivsInstructionList.newBuilder()
