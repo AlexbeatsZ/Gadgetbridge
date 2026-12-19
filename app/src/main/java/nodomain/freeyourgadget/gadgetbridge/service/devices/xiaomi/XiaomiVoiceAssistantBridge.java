@@ -82,6 +82,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
 
     // the assistant may stop a probe recording and open the real one right after
     private static final long STOPPED_GRACE_MS = 1500;
+    static final long LISTEN_START_TIMEOUT_MS = 10000;
     // finish the band's dialog in any case after this long
     private static final long MAX_DIALOG_MS = 60000;
     // how long the band waits for the assistant's answer
@@ -98,6 +99,8 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     interface HeadsetActivator {
         void ensureActive(Context context, String address, String reason, @Nullable Runnable then);
 
+        void requestVoiceKey(Context context, BooleanSupplier stillNeeded, Runnable failed);
+
         void ensureInactive(Context context, String address, String reason, @Nullable BooleanSupplier shouldProceed);
     }
 
@@ -106,6 +109,11 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
         public void ensureActive(final Context context, final String address, final String reason,
                                  @Nullable final Runnable then) {
             XiaomiHeadsetActivator.ensureActive(context, address, reason, then);
+        }
+
+        @Override
+        public void requestVoiceKey(final Context context, final BooleanSupplier stillNeeded, final Runnable failed) {
+            XiaomiHeadsetActivator.requestVoiceKey(context, stillNeeded, failed);
         }
 
         @Override
@@ -120,6 +128,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     private final VoiceMicHub hub = VoiceMicHub.getInstance();
     private final AssistantPanelSession panelSession = AssistantPanelSession.getInstance();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable listenTimeout = () -> failVoiceStart(this.panelToken);
     private final Runnable finishTimeout = this::onAnswerTimeout;
     private final Runnable finishAfterStop = () -> awaitAnswer(true);
     private final XiaomiAssistantPlayback playback = new XiaomiAssistantPlayback();
@@ -134,6 +143,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     private volatile long panelToken;
     // the band shows a loading card and waits for the assistant's answer
     private volatile boolean awaitingAnswer;
+    private volatile boolean listeningStarted;
     @Nullable
     private String answer;
     // what was said, as transcribed in the assistant's panel
@@ -178,6 +188,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
             LOG.debug("Voice session {} while session {} is handed over", sessionId, activeSession);
             return;
         }
+        listeningStarted = false;
         activeSession = Math.max(sessionId, 0);
         awaitingAnswer = false;
         handler.removeCallbacks(deactivateWatchCallDevice);
@@ -201,7 +212,10 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
                 // cancelled on the band meanwhile
                 return;
             }
-            if (!launchAssistant(context)) {
+            if (device != null && device.getType() == DeviceType.XIAOMI_WATCH_S4) {
+                headsetActivator.requestVoiceKey(context, () -> waitingForVoiceStart(launchedPanel),
+                        () -> failVoiceStart(launchedPanel));
+            } else if (!launchAssistant(context)) {
                 panelSession.detach(launchedPanel);
                 clearDialog();
             }
@@ -210,9 +224,27 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
             launch.run();
             return;
         }
+        if (device.getType() == DeviceType.XIAOMI_WATCH_S4) {
+            handler.postDelayed(listenTimeout, LISTEN_START_TIMEOUT_MS);
+        }
         // the assistant refuses the headset voice command unless a call device is active;
         // activate the watch only for this session and clear it once the session/playback finishes
         headsetActivator.ensureActive(context, device.getAddress(), "voice start", launch);
+    }
+
+    private boolean waitingForVoiceStart(final long token) {
+        return panelToken == token && activeSession >= 0 && !awaitingAnswer && !listeningStarted;
+    }
+
+    private void failVoiceStart(final long token) {
+        if (!waitingForVoiceStart(token)) {
+            return;
+        }
+        LOG.warn("Phone assistant did not start listening for watch session {}", activeSession);
+        panelSession.detach(token);
+        awaitAnswer(false);
+        answer = support.getContext().getString(R.string.xiaomi_voice_assistant_not_listening);
+        sendAnswer();
     }
 
     /**
@@ -302,6 +334,8 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
 
     @Override
     public void onAssistantStartedListening() {
+        listeningStarted = true;
+        handler.removeCallbacks(listenTimeout);
         handler.post(() -> handler.removeCallbacks(finishAfterStop));
     }
 
@@ -318,6 +352,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
         if (activeSession < 0 || awaitingAnswer) {
             return;
         }
+        handler.removeCallbacks(listenTimeout);
         hub.endSession();
         awaitingAnswer = true;
         LOG.info("Voice session {}: assistant stopped listening, waiting for its answer", activeSession);
@@ -413,6 +448,7 @@ public class XiaomiVoiceAssistantBridge implements XiaomiVoiceHandler.Listener, 
     }
 
     private void clearDialog() {
+        handler.removeCallbacks(listenTimeout);
         handler.removeCallbacks(finishTimeout);
         handler.removeCallbacks(finishAfterStop);
         handler.removeCallbacks(sendAnswer);

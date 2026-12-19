@@ -83,10 +83,10 @@ object DeviceCardItemBinder {
             ?: label.textSize.also { label.setTag(R.id.card_item_label, it) }
         label.setTextSize(TypedValue.COMPLEX_UNIT_PX, defaultSize)
         label.setTypeface(null, Typeface.NORMAL)
-        label.setTextColor(MaterialColors.getColor(label, R.attr.textColorSecondary))
+        label.setTextColor(MaterialColors.getColor(label, com.google.android.material.R.attr.colorOnSurfaceVariant))
         ImageViewCompat.setImageTintList(
             icon,
-            ColorStateList.valueOf(MaterialColors.getColor(icon, R.attr.textColorSecondary))
+            ColorStateList.valueOf(MaterialColors.getColor(icon, androidx.appcompat.R.attr.colorPrimary))
         )
 
         when (item) {
@@ -215,7 +215,18 @@ object DeviceCardItemBinder {
             action.getIconTint(device, context)?.let { label.setTextColor(it) }
             setLabel(label, text)
         } else {
-            setLabel(label, action.getLabel(device, context))
+            val caption = action.getLabel(device, context) ?: when (item.id) {
+                "device_specific_settings" -> context.getString(R.string.action_settings)
+                "sync" -> context.getString(R.string.device_action_sync)
+                "apps" -> context.getString(R.string.qhybrid_title_apps)
+                "alarms" -> context.getString(R.string.menuitem_alarm)
+                "reminders" -> context.getString(R.string.reminder)
+                "charts" -> context.getString(R.string.charts)
+                "workouts" -> context.getString(R.string.sports)
+                "find_device" -> context.getString(R.string.device_action_find)
+                else -> view.contentDescription
+            }
+            setLabel(label, caption)
         }
         if (item.busyIndicator && device.isBusy) {
             busy.visibility = View.VISIBLE
@@ -260,7 +271,7 @@ object DeviceCardItemBinder {
             icon.setImageLevel(200)
         } else {
             // The "default" status, shown when the device is not connected
-            setLabel(label, null)
+            setLabel(label, context.getString(R.string.battery))
             icon.setImageLevel(300)
         }
 
@@ -301,7 +312,7 @@ object DeviceCardItemBinder {
             view.visibility = View.GONE
         }
 
-        setLabel(label, hrSampleText)
+        setLabel(label, hrSampleText ?: context.getString(R.string.heart_rate))
         setOnClick(view, clickAction(item, device, context))
     }
 
@@ -315,7 +326,7 @@ object DeviceCardItemBinder {
     ) {
         icon.setImageResource(R.drawable.ic_menu_open)
         setDescription(view, context.getString(R.string.menuitem_more))
-        setLabel(label, null)
+        setLabel(label, view.contentDescription)
         setOnClick(view) { showMoreDialog(moreItems, device, context) }
     }
 

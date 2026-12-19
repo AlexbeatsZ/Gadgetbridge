@@ -443,7 +443,7 @@ class DashboardGridBinder(
 }
 
 private const val TILE_STROKE_DP = 1.5f
-private const val TILE_RADIUS_DP = 12f
+private const val TILE_RADIUS_DP = 20f
 private const val EDIT_DASH_DP = 6f
 private const val HIGHLIGHT_STROKE_DP = 2f
 private const val HIGHLIGHT_DURATION_MS = 2500L
@@ -455,10 +455,8 @@ fun applyCardStyle(card: MaterialCardView, cardsEnabled: Boolean) {
     val density = card.resources.displayMetrics.density
     card.cardElevation = 0f
     if (cardsEnabled) {
-        // Same fill as the stat tiles, so it follows the theme.
-        card.setCardBackgroundColor(MaterialColors.getColor(card, R.attr.stat_tile_bg))
-        card.strokeColor = MaterialColors.getColor(card, R.attr.stat_tile_border)
-        card.strokeWidth = (TILE_STROKE_DP * density).roundToInt()
+        card.setCardBackgroundColor(MaterialColors.getColor(card, com.google.android.material.R.attr.colorSurfaceContainerLow))
+        card.strokeWidth = 0
         card.radius = TILE_RADIUS_DP * density
     } else {
         card.setCardBackgroundColor(Color.TRANSPARENT)

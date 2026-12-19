@@ -3,6 +3,10 @@
  */
 package nodomain.freeyourgadget.gadgetbridge.service.devices.xiaomi.voicemic;
 
+import android.graphics.Typeface;
+import android.text.Spanned;
+import android.text.style.BulletSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -11,11 +15,15 @@ import android.widget.TextView;
 import java.util.ArrayDeque;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Reads only a Gemini response container, including unnamed views inside action cards. */
 final class AssistantResponseReader {
     private static final int MAX_VIEWS = 512;
     private static final int MAX_CHARS = 4000;
+
+    private static final Pattern LIST_PREFIX = Pattern.compile("^(?:[-*+] |[0-9]+[.)、]\\s*).*");
+    private static final Pattern HEADING = Pattern.compile("^#{1,6} +.+");
 
     private AssistantResponseReader() {
     }
@@ -71,11 +79,74 @@ final class AssistantResponseReader {
         return text.substring(0, end);
     }
 
+    // S4 renders list markers reliably. Use visible brackets for section headings because
+    // the watch firmware may display Markdown heading and emphasis delimiters literally.
+    static String watchText(final CharSequence value) {
+        if (value == null) {
+            return "";
+        }
+        final Spanned spans = value instanceof Spanned ? (Spanned) value : null;
+        final String raw = value.toString();
+        final int limit = raw.offsetByCodePoints(0, Math.min(raw.codePointCount(0, raw.length()), MAX_CHARS));
+        final StringBuilder result = new StringBuilder();
+        boolean fenced = false;
+        for (int start = 0; start < limit; ) {
+            int end = raw.indexOf('\n', start);
+            if (end < 0 || end > limit) {
+                end = limit;
+            }
+            final String line = raw.substring(start, end);
+            final String text = line.trim();
+            if (start > 0) {
+                result.append('\n');
+            }
+            if (text.startsWith("```")) {
+                fenced = !fenced;
+                result.append(line);
+            } else if (fenced || text.isEmpty()) {
+                result.append(line);
+            } else {
+                final int first = start + line.indexOf(text);
+                final int last = first + text.length();
+                final boolean bullet = spans != null && spans.getSpans(first, last, BulletSpan.class).length > 0;
+                if (text.startsWith("• ") || text.startsWith("● ") || text.startsWith("* ")) {
+                    result.append("- ").append(text.substring(2));
+                } else if (bullet && !LIST_PREFIX.matcher(text).matches()) {
+                    result.append("- ").append(text);
+                } else if (HEADING.matcher(text).matches()) {
+                    result.append('【').append(text.substring(text.indexOf(' ') + 1).trim()).append('】');
+                } else if (text.length() <= 36 && text.length() > 4 && text.startsWith("**")
+                        && text.indexOf("**", 2) == text.length() - 2) {
+                    result.append('【').append(text, 2, text.length() - 2).append('】');
+                } else if (text.length() <= 36 && raw.indexOf('\n') >= 0 && !text.startsWith("【")
+                        && !LIST_PREFIX.matcher(text).matches() && isBoldLine(spans, first, last)) {
+                    result.append('【').append(text).append('】');
+                } else {
+                    result.append(line);
+                }
+            }
+            start = end + 1;
+        }
+        return result.toString().trim();
+    }
+
+    private static boolean isBoldLine(final Spanned spans, final int start, final int end) {
+        if (spans != null) {
+            for (final StyleSpan span : spans.getSpans(start, end, StyleSpan.class)) {
+                if ((span.getStyle() & Typeface.BOLD) != 0 && spans.getSpanStart(span) <= start
+                        && spans.getSpanEnd(span) >= end) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static int add(final Set<String> texts, final CharSequence value) {
         if (value == null) {
             return 0;
         }
-        final String text = value.toString().trim();
+        final String text = watchText(value);
         return !text.isEmpty() && texts.add(text) ? text.length() : 0;
     }
 

@@ -360,7 +360,58 @@ public class XiaomiVoiceAssistantFeedbackTest extends TestBase {
         assertEquals(List.of("dialog cleared"), activator.deactivatedReasons);
     }
 
+    @Test
+    public void voiceKeyOnlyOnceAndNoTimeoutAfterMicrophoneOpens() {
+        bridge.onVoiceStart(1);
+        bridge.onVoiceStart(1);
+        assertEquals(1, activator.voiceKeys);
+        assertTrue(activator.stillNeeded.getAsBoolean());
+        bridge.onAssistantStartedListening();
+        advance(XiaomiVoiceAssistantBridge.LISTEN_START_TIMEOUT_MS + 1);
+        assertFalse(activator.stillNeeded.getAsBoolean());
+        assertTrue(hub.isActive());
+        verify(support, never()).sendCommand(anyString(), any());
+    }
+
+    @Test
+    public void missingMicrophoneReportsFailureAndReleasesCallDevice() {
+        bridge.onVoiceStart(0);
+        advance(XiaomiVoiceAssistantBridge.LISTEN_START_TIMEOUT_MS);
+        assertFalse(hub.isActive());
+        assertEquals(List.of(getContext().getString(R.string.xiaomi_voice_assistant_not_listening)), answerTexts());
+        advance(XiaomiVoiceAssistantBridge.DEACTIVATE_SETTLE_MS);
+        assertEquals(List.of("dialog cleared"), activator.deactivatedReasons);
+    }
+
+    @Test
+    public void cancelledKeyAndLateFailureCannotAffectNextSession() {
+        bridge.onVoiceStart(0);
+        final BooleanSupplier oldKey = activator.stillNeeded;
+        final Runnable oldFailure = activator.failed;
+        bridge.onVoiceEnd(0, true);
+        advance(0);
+        assertFalse(oldKey.getAsBoolean());
+        bridge.onVoiceStart(0);
+        oldFailure.run();
+        assertFalse(oldKey.getAsBoolean());
+        assertTrue(hub.isActive());
+        activator.failed.run();
+        assertFalse(hub.isActive());
+        assertEquals(1, answerTexts().size());
+    }
+
     private static final class RecordingHeadsetActivator implements XiaomiVoiceAssistantBridge.HeadsetActivator {
+        int voiceKeys;
+        BooleanSupplier stillNeeded;
+        Runnable failed;
+
+        @Override
+        public void requestVoiceKey(final Context context, final BooleanSupplier stillNeeded, final Runnable failed) {
+            voiceKeys++;
+            this.stillNeeded = stillNeeded;
+            this.failed = failed;
+        }
+
         final List<String> activatedReasons = new ArrayList<>();
         final List<String> deactivatedReasons = new ArrayList<>();
 

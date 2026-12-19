@@ -11,19 +11,18 @@
         style="?attr/materialCardViewFilledStyle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
+        android:layout_marginStart="16dp"
         android:layout_marginTop="6dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="16dp"
         android:layout_marginBottom="6dp"
-        app:cardBackgroundColor="?attr/device_card_bg"
-        app:cardCornerRadius="20dp"
+        app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
+        app:cardCornerRadius="24dp"
         app:cardElevation="0dp"
         app:contentPaddingBottom="12dp"
-        app:contentPaddingLeft="12dp"
-        app:contentPaddingRight="4dp"
-        app:contentPaddingTop="12dp"
-        app:strokeColor="?attr/stat_tile_border"
-        app:strokeWidth="1dp">
+        app:contentPaddingLeft="16dp"
+        app:contentPaddingRight="16dp"
+        app:contentPaddingTop="16dp"
+        app:strokeWidth="0dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -84,8 +83,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textAppearance="?attr/textAppearanceTitleMedium"
+                        android:maxLines="2"
+                        android:textAppearance="?attr/textAppearanceTitleLarge"
                         android:textColor="?attr/colorOnSurface"
                         tools:text="My Pebble Watch" />
 
@@ -110,7 +109,7 @@
                             android:layout_weight="1"
                             android:includeFontPadding="false"
                             android:textAppearance="?attr/textAppearanceBodyMedium"
-                            android:textColor="?attr/textColorSecondary"
+                            android:textColor="?attr/colorOnSurfaceVariant"
                             tools:text="@string/connecting" />
                     </LinearLayout>
                 </LinearLayout>
@@ -121,9 +120,9 @@
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_margin="0dp"
-                    android:contentDescription="@string/candidate_item_device_image"
+                    android:contentDescription="@string/menuitem_more"
                     android:padding="12dp"
-                    android:tooltipText="@string/candidate_item_device_image"
+                    android:tooltipText="@string/menuitem_more"
                     app:srcCompat="@drawable/ic_more_vert" />
             </LinearLayout>
 
@@ -148,7 +147,7 @@
                         android:layout_marginEnd="12dp"
                         android:importantForAccessibility="no"
                         app:srcCompat="@drawable/ic_link"
-                        app:tint="?attr/textColorSecondary" />
+                        app:tint="?attr/colorOnSurfaceVariant" />
 
                     <TextView
                         android:layout_width="0dp"
@@ -156,7 +155,7 @@
                         android:layout_weight="1"
                         android:text="@string/companion_pairing_hint"
                         android:textAppearance="?attr/textAppearanceBodyMedium"
-                        android:textColor="?attr/textColorSecondary" />
+                        android:textColor="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -186,9 +185,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="0dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="16dp"
                 android:layout_marginBottom="8dp"
-                app:alignItems="flex_start"
+                app:alignItems="stretch"
+                app:justifyContent="center"
                 app:flexWrap="wrap">
 
                 <!-- Populated dynamically at bind time by DeviceCardItemBinder -->
@@ -200,7 +200,6 @@
                 android:id="@+id/device_quick_controls"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
                 android:divider="@drawable/quick_control_spacing"
                 android:orientation="vertical"
                 android:showDividers="middle"
@@ -210,42 +209,11 @@
                 android:id="@+id/card_view_activity_card_layout"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:gravity="center"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
-                <FrameLayout
-                    android:id="@+id/device_card_gauge_steps"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:contentDescription="@string/live_activity_total_steps"
-                    android:tooltipText="@string/live_activity_total_steps">
-
-                    <include layout="@layout/activity_gauge" />
-                </FrameLayout>
-
-                <FrameLayout
-                    android:id="@+id/device_card_gauge_distance"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:contentDescription="@string/activity_list_summary_distance"
-                    android:tooltipText="@string/activity_list_summary_distance">
-
-                    <include layout="@layout/activity_gauge" />
-                </FrameLayout>
-
-                <FrameLayout
-                    android:id="@+id/device_card_gauge_sleep"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:contentDescription="@string/sleepchart_your_sleep"
-                    android:tooltipText="@string/sleepchart_your_sleep">
-
-                    <include layout="@layout/activity_gauge" />
-                </FrameLayout>
+                <include android:id="@+id/device_card_gauge_steps" layout="@layout/device_activity_row" />
+                <include android:id="@+id/device_card_gauge_distance" layout="@layout/device_activity_row" />
+                <include android:id="@+id/device_card_gauge_sleep" layout="@layout/device_activity_row" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

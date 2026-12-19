@@ -22,6 +22,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
@@ -78,12 +79,16 @@ public class FindPhoneActivity extends AbstractGBActivity {
 
     Vibrator mVibrator;
     AudioManager mAudioManager;
-    int userVolume;
+    private int userVolume = -1;
     MediaPlayer mp;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
         setContentView(R.layout.activity_find_phone);
 
         IntentFilter filter = new IntentFilter();
@@ -119,6 +124,8 @@ public class FindPhoneActivity extends AbstractGBActivity {
         vibrate();
         if (ring) {
             playRingtone();
+        } else {
+            stopSound();
         }
         GBApplication.deviceService().onFindPhone(true);
     }
@@ -138,88 +145,91 @@ public class FindPhoneActivity extends AbstractGBActivity {
     }
 
     private void playRingtone() {
-        mAudioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (mAudioManager != null) {
-            userVolume = mAudioManager.getStreamVolume(AudioManager.STREAM_ALARM);
+        if (mp != null) {
+            return; // A second START must not replace the original volume with the maximum.
         }
-        if (mp != null && mp.isPlaying()) {
-            LOG.warn("Already playing");
-            return;
-        } else if (mp == null) {
-            mp = new MediaPlayer();
-        }
-
-        if (!playConfiguredRingtone()) {
-            playFallbackRingtone();
-        }
-
-        if (mAudioManager != null) {
-            userVolume = mAudioManager.getStreamVolume(AudioManager.STREAM_ALARM);
-            mAudioManager.setStreamVolume(AudioManager.STREAM_ALARM, mAudioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM), AudioManager.FLAG_PLAY_SOUND);
-        }
-    }
-
-    private void stopVibration() {
-        mVibrator.cancel();
-    }
-
-    /**
-     * Attempt to play the configured ringtone. This fails to get the default ringtone on some ROMs
-     * (<a href="https://codeberg.org/Freeyourgadget/Gadgetbridge/pulls/2697">#2697</a>)
-     *
-     * @return whether playing the configured ringtone was successful or not.
-     */
-    private boolean playConfiguredRingtone() {
+        mAudioManager = getSystemService(AudioManager.class);
+        mp = new MediaPlayer();
         try {
-            Uri ringtoneUri = Uri.parse(GBApplication.getPrefs().getString(GBPrefs.PING_TONE, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE).toString()));
-            mp.setDataSource(this, ringtoneUri);
-            mp.setAudioStreamType(AudioManager.STREAM_ALARM);
-            mp.setLooping(true);
-            mp.prepare();
-            mp.start();
+            final Uri configured = Uri.parse(GBApplication.getPrefs().getString(GBPrefs.PING_TONE,
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE).toString()));
+            final Uri resolved = "media".equals(configured.getAuthority()) && configured.getBooleanQueryParameter("canonical", false)
+                    ? getContentResolver().uncanonicalize(configured) : null;
+            mp.setDataSource(this, resolved != null ? resolved : configured);
+            startAlarm();
         } catch (final Exception e) {
-            LOG.warn("Failed to play configured ringtone", e);
-            return false;
-        }
-
-        return true;
-    }
-
-    private void playFallbackRingtone() {
-        try {
-            final AssetFileDescriptor afd = getBaseContext().getResources().openRawResourceFd(R.raw.ping_tone);
-            if (afd == null) {
-                LOG.error("Failed to load fallback ringtone");
-                return;
+            LOG.warn("Configured ringtone unavailable, using bundled tone: {}", e.getClass().getSimpleName());
+            try (AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.ping_tone)) {
+                mp.reset();
+                mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                startAlarm();
+            } catch (final Exception fallbackError) {
+                LOG.warn("Failed to play fallback ringtone", fallbackError);
+                stopSound();
             }
-
-            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            mp.setAudioStreamType(AudioManager.STREAM_ALARM);
-            mp.setLooping(true);
-            mp.prepare();
-            mp.start();
-        } catch (final Exception e) {
-            LOG.warn("Failed to play fallback ringtone", e);
         }
+    }
+
+    private void startAlarm() throws java.io.IOException {
+        mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build());
+        mp.setLooping(true);
+        mp.prepare();
+        mp.setOnErrorListener((player, what, extra) -> {
+            if (mp == player) {
+                stopSound();
+            }
+            return true;
+        });
+        if (mAudioManager != null && userVolume < 0) {
+            try {
+                userVolume = mAudioManager.getStreamVolume(AudioManager.STREAM_ALARM);
+                final int max = mAudioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+                mAudioManager.setStreamVolume(AudioManager.STREAM_ALARM, max, 0);
+                LOG.info("Find phone alarm volume {} -> {} (max {})", userVolume,
+                        mAudioManager.getStreamVolume(AudioManager.STREAM_ALARM), max);
+            } catch (final SecurityException e) {
+                LOG.warn("System policy prevented raising the alarm volume", e);
+            }
+        }
+        mp.start();
     }
 
     private void stopSound() {
-        if (mAudioManager != null) {
-            mAudioManager.setStreamVolume(AudioManager.STREAM_ALARM, userVolume, AudioManager.FLAG_PLAY_SOUND);
-        }
         if (mp != null) {
-            mp.stop();
-            mp.reset();
             mp.release();
             mp = null;
         }
+        if (mAudioManager != null && userVolume >= 0) {
+            try {
+                mAudioManager.setStreamVolume(AudioManager.STREAM_ALARM, userVolume, 0);
+                LOG.info("Restored alarm volume to {}", mAudioManager.getStreamVolume(AudioManager.STREAM_ALARM));
+            } catch (final SecurityException e) {
+                LOG.warn("System policy prevented restoring the alarm volume", e);
+            } finally {
+                userVolume = -1;
+            }
+        }
+    }
+
+    @Override
+    public void finish() {
+        stopSound();
+        if (mVibrator != null) {
+            mVibrator.cancel();
+        }
+        super.finish();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
 
-        stopVibration();
+        if (mVibrator != null) {
+            mVibrator.cancel();
+        }
         stopSound();
         GBApplication.deviceService().onFindPhone(false);
 

@@ -448,7 +448,7 @@ public class VoiceMicHook implements IXposedHookLoadPackage {
                         final Context appContext = view.getContext().getApplicationContext();
                         if (VoiceMicContract.ANSWER_VIEW_ID.equals(name) && !observedResponse) {
                             // Keep plain answers working in layouts that have no known response container.
-                            call(appContext, VoiceMicContract.METHOD_ANSWER, text.toString().trim());
+                            call(appContext, VoiceMicContract.METHOD_ANSWER, AssistantResponseReader.watchText(text));
                         } else if (name.contains("query")) {
                             call(appContext, VoiceMicContract.METHOD_PANEL_TEXT,
                                     name + VoiceMicContract.SEPARATOR + text.toString().trim());

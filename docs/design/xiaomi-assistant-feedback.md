@@ -25,6 +25,13 @@
 - 没有可读内容时，等待 30 秒后显示“手机助手未返回可显示的内容，请在手机上查看操作结果。”再结束对话。
 - Google 进程需要在 APK 更新后重新启动，才能加载更新后的 LSPosed hook。
 
+## S4 系统语音键与回答排版（2026-12-19）
+
+- K70 Android 16 / Google 17.84.16 实测，手表 HFP 活动时，第三方直接发送 VOICE_COMMAND 仍可能得到系统启动成功、Google HandsFreeActivity 随即拒绝的结果。日志出现 THIRD_PARTY / not authorized。普通 ASSIST 在此配置会打开搜索或键盘。
+- S4 复用原有 su 串行队列，在按需激活 HFP 后通过固定的 KEYCODE_VOICE_ASSIST 请求系统处理语音键。系统负责锁屏策略。按键派发前检查会话编号、取消状态、收音状态和音频模式。其他设备保留原入口。
+- 以助手打开 VoiceMicHub 音频管道为收音成功依据。手表启动 10 秒后仍未打开、或按键执行失败，结束收音，给表端发失败说明并释放播报等待与通话设备。仅对启动阶段计时。
+- Google 进程中读取 Android BulletSpan 和独立加粗短行，保留列表、标题和段落。用可见的【标题】和短横列表兼容表端有限的 Markdown 解析。该路径不保证颜色或字体样式。升级后须让 Google 进程加载新模块。
+
 ## 活动通话设备
 
 - 根因：AOSP `ActiveDeviceManager` 在 HFP 连接时跳过 `WEARABLE_WRIST_WATCH` 类设备，不把手表设为活动设备。S4 的设备类为 `0x280704`（腕表）。如果 S4 一直处于 Connected 但 Active=null，手表唤醒时发起的 Google `ACTION_VOICE_COMMAND` 会报没有蓝牙耳机并拒绝，且手表播报的 `startVoiceRecognition(S4)` 也要求 S4 是活动 HFP 设备。
@@ -34,7 +41,7 @@
   - 特权操作：`BluetoothActiveDeviceTool` 支持 `<MAC>`（`setActiveDevice(..., ACTIVE_DEVICE_PHONE_CALL)`）和 `clear <MAC>`（先经 `getActiveDevices(HEADSET)` 核对当前活动设备确为本表、不含其它耳机后再调 `removeActiveDevice(ACTIVE_DEVICE_PHONE_CALL)`）。app_process 中没有 ActivityThread，Android 13+ 须先 `Looper.prepareMainLooper()` 并反射调用 `BluetoothFrameworkInitializer.setBluetoothServiceManager`。release 构建的 proguard 规则保留该入口。
   - 触发与释放时机：
     - 平时不再监听 HFP 重连去自动抢占活动通话设备；`attach()` 后延迟 2 秒清理旧版/异常退出残留的手表活动状态。
-    - 仅在手表发起语音会话（`onVoiceStart`）时，若无其它耳机活动且 `MODE_NORMAL`，按需将 S4 设为活动通话设备，随后拉起 `ACTION_VOICE_COMMAND`（期间 SPP 音频已在 `VoiceMicHub` 缓冲，不丢字）。
+    - 仅在手表发起语音会话（`onVoiceStart`）时，若无其它耳机活动且 `MODE_NORMAL`，按需将 S4 设为活动通话设备，随后请求系统语音键（code285 直接拉起 `ACTION_VOICE_COMMAND`，现已替换）（期间 SPP 音频已在 `VoiceMicHub` 缓冲，不丢字）。
     - 未开启手表播报时，在停麦进入 `awaitAnswer` 后延迟 300 ms 释放；开启手表播报时，保持到 `XiaomiAssistantPlayback` 路由关闭后再延迟 300 ms 释放；`QUIT` 取消、`launchAssistant` 失败与 `dispose()` 均触发释放，且与激活共用单线程 `EXECUTOR` 并由 `needsWatchCallDevice()` 门控，防止连续唤醒竞态。
   - 不抢占/不误伤：其它耳机为活动通话设备或 `audio.getMode() != MODE_NORMAL`（通话中）时不激活也不释放。
   - Google 进程侧兜底：`attach()` 将 S4 地址注册到 `VoiceMicHub.mutedHfpAddress` 并随 `METHOD_IS_ACTIVE` 返回；`VoiceMicHook` 拦截 `BluetoothHeadset.startVoiceRecognition` 时，除手表语音会话期间外，对托管的静音 HFP 手表也一律拒绝，防止播报窗口或手动激活时手机端 Google 助手录到静音麦。

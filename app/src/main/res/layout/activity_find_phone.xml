@@ -1,14 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:orientation="vertical"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:layout_margin="10dp"
-    android:gravity="center">
-
-    <Button
-        android:id="@+id/foundbutton"
+    android:background="?attr/colorSurface"
+    android:fillViewport="true">
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/find_my_phone_found_it" />
-</LinearLayout>
+        android:padding="32dp"
+        android:gravity="center"
+        android:orientation="vertical">
+        <ImageView
+            android:layout_width="96dp"
+            android:layout_height="96dp"
+            android:importantForAccessibility="no"
+            android:background="@drawable/device_card_icon_bg"
+            android:theme="@style/ThemeOverlay.App.DeviceCardIcon.Connected"
+            android:padding="24dp"
+            app:srcCompat="@drawable/ic_smartphone"
+            app:tint="?attr/colorOnPrimaryContainer" />
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:textAppearance="?attr/textAppearanceHeadlineMedium"
+            android:textColor="?attr/colorOnSurface"
+            android:text="@string/find_my_phone_notification" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/foundbutton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="40dp"
+            android:minHeight="64dp"
+            android:text="@string/find_my_phone_found_it"
+            android:textAppearance="?attr/textAppearanceTitleMedium"
+            app:icon="@drawable/ic_done"
+            app:iconGravity="textStart" />
+    </LinearLayout>
+</ScrollView>

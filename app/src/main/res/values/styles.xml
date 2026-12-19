@@ -453,34 +453,35 @@
     </style>
     <style name="ThemeOverlay.App.DropdownDeviceIcon" parent="ThemeOverlay.App.DeviceCardIcon" />
     <style name="DeviceCardActionIcon">
-        <item name="android:layout_width">40dp</item>
-        <item name="android:layout_height">40dp</item>
-        <item name="android:padding">3dp</item>
+        <item name="android:layout_width">24dp</item>
+        <item name="android:layout_height">24dp</item>
+        <item name="android:padding">0dp</item>
         <item name="android:scaleType">fitCenter</item>
-        <item name="tint">?attr/textColorSecondary</item>
+        <item name="tint">?attr/colorOnSurfaceVariant</item>
     </style>
     <style name="DeviceCardActionButton" parent="DeviceCardActionIcon">
         <item name="android:layout_margin">2dp</item>
-        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:background">@drawable/device_action_ripple</item>
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
     </style>
     <style name="DeviceCardActionBox">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_margin">2dp</item>
-        <item name="android:minWidth">40dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">72dp</item>
+        <item name="android:paddingTop">10dp</item>
+        <item name="android:paddingBottom">10dp</item>
         <item name="android:orientation">vertical</item>
-        <item name="android:gravity">center_horizontal</item>
-        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/device_action_ripple</item>
     </style>
     <style name="DeviceCardActionLabel">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">-6dp</item>
-        <item name="android:paddingBottom">2dp</item>
-        <item name="android:textAppearance">?attr/textAppearanceLabelSmall</item>
-        <item name="android:textColor">?attr/textColorSecondary</item>
+        <item name="android:layout_marginTop">6dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelMedium</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
     </style>
 
     <style name="GadgetbridgeTheme.ToolbarIconOverlay" parent="">

@@ -6,6 +6,11 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.graphics.Typeface;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.BulletSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
@@ -105,6 +110,23 @@ public class AssistantResponseReaderTest {
         assertTrue(AssistantResponseReader.isExcluded("assistant_robin_message_content_actions"));
         assertTrue(AssistantResponseReader.isExcluded("assistant_robin_message_content_generic_status_container"));
         assertFalse(AssistantResponseReader.isExcluded("assistant_fa_alarm_instance_field_time"));
+    }
+
+    @Test
+    public void keepsAndroidListAndHeadingStructureOnWatch() {
+        final SpannableString value = new SpannableString("行程\n出发\n1. 到达");
+        value.setSpan(new StyleSpan(Typeface.BOLD), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        value.setSpan(new BulletSpan(), 3, 6, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        value.setSpan(new BulletSpan(), 6, value.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        addText(response, "").setText(value);
+        assertEquals("【行程】\n- 出发\n1. 到达", AssistantResponseReader.read(response));
+    }
+
+    @Test
+    public void rawHeadingsAndListsPreserveParagraphsCodeAndMath() {
+        assertEquals("【时间】\n- 07:30\n\n【说明】\n2 ** 3\n```\n# code\n```",
+                AssistantResponseReader.watchText("## 时间\n• 07:30\n\n**说明**\n2 ** 3\n```\n# code\n```"));
+        assertEquals("否", AssistantResponseReader.watchText("否"));
     }
 
     private TextView addText(final LinearLayout parent, final String text) {

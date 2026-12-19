@@ -28,7 +28,6 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
-import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
@@ -38,8 +37,6 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.util.Pair;
-import android.util.TypedValue;
 import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
@@ -53,6 +50,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -70,6 +68,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.flexbox.FlexboxLayout;
 import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
 
@@ -82,12 +81,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Hashtable;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 import nodomain.freeyourgadget.gadgetbridge.BuildConfig;
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
@@ -96,8 +93,6 @@ import nodomain.freeyourgadget.gadgetbridge.activities.DeviceDeleteActivity;
 import nodomain.freeyourgadget.gadgetbridge.activities.ControlCenterv2;
 import nodomain.freeyourgadget.gadgetbridge.activities.OpenFwAppInstallerActivity;
 import nodomain.freeyourgadget.gadgetbridge.activities.charts.ActivityChartsActivity;
-import nodomain.freeyourgadget.gadgetbridge.activities.dashboard.ActivityGauge;
-import nodomain.freeyourgadget.gadgetbridge.activities.dashboard.GaugeDrawer;
 import nodomain.freeyourgadget.gadgetbridge.activities.devicesettings.DeviceSettingsActivity;
 import nodomain.freeyourgadget.gadgetbridge.activities.devicesettings.DeviceSettingsPreferenceConst;
 import nodomain.freeyourgadget.gadgetbridge.database.DBHandler;
@@ -112,7 +107,6 @@ import nodomain.freeyourgadget.gadgetbridge.impl.GBDeviceFolder;
 import nodomain.freeyourgadget.gadgetbridge.model.ActivitySample;
 import nodomain.freeyourgadget.gadgetbridge.model.ActivityUser;
 import nodomain.freeyourgadget.gadgetbridge.model.DailyTotals;
-import nodomain.freeyourgadget.gadgetbridge.util.DateTimeUtils;
 import nodomain.freeyourgadget.gadgetbridge.util.FormatUtils;
 import nodomain.freeyourgadget.gadgetbridge.util.GB;
 import nodomain.freeyourgadget.gadgetbridge.util.GBPrefs;
@@ -129,7 +123,6 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
     private static final String STATE_REVEALED_CARD_ITEMS = "devices_revealed_card_items";
 
     private final Context context;
-    private final GaugeDrawer gaugeDrawer = new GaugeDrawer();
     private List<GBDevice> deviceList;
     private List<GBDevice> devicesListWithFolders;
     private String expandedDeviceAddress = "";
@@ -270,28 +263,14 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
     }
 
     private void setItemMargin(ViewHolder holder, GBDevice device) {
-        Resources r = context.getResources();
-        int widthDp = 8;
-        if (!StringUtils.isNullOrEmpty(device.getParentFolder())) {
-            widthDp = 20;
-        }
-        float px = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            widthDp,
-            r.getDisplayMetrics()
-        );
-        CoordinatorLayout.LayoutParams layoutParams = (CoordinatorLayout.LayoutParams) holder.container.getLayoutParams();
-        layoutParams.setMarginStart((int) px);
-        holder.container.setLayoutParams(layoutParams);
-
-        int alpha = 0;
-        if (device instanceof GBDeviceFolder && device.getName().equals(expandedFolderName)) {
-            alpha = 50;
-        } else if (!StringUtils.isNullOrEmpty(device.getParentFolder()) && expandedFolderName.equals(device.getParentFolder())) {
-            alpha = 50;
-        }
-
-        holder.root.setBackgroundColor(Color.argb(alpha, 0, 0, 0));
+        final boolean nested = !StringUtils.isNullOrEmpty(device.getParentFolder());
+        final CoordinatorLayout.LayoutParams params = (CoordinatorLayout.LayoutParams) holder.container.getLayoutParams();
+        params.setMarginStart(params.getMarginEnd() + (nested ? Math.round(16 * context.getResources().getDisplayMetrics().density) : 0));
+        holder.container.setLayoutParams(params);
+        final boolean expanded = device instanceof GBDeviceFolder && device.getName().equals(expandedFolderName);
+        holder.root.setBackgroundColor(expanded || (nested && expandedFolderName.equals(device.getParentFolder()))
+                ? MaterialColors.getColor(holder.root, com.google.android.material.R.attr.colorSurfaceContainer)
+                : Color.TRANSPARENT);
     }
 
     void handleDeviceConnect(GBDevice device) {
@@ -436,7 +415,6 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
         });
 
         holder.cardViewActivityCardLayout.setVisibility(coordinator.supportsActivityTracking(device) ? View.VISIBLE : View.GONE);
-        holder.cardViewActivityCardLayout.setMinimumWidth(coordinator.supportsActivityTracking(device) ? View.VISIBLE : View.GONE);
 
         if (coordinator.supportsActivityTracking(device)) {
             setActivityCard(holder, device, dailyTotals);
@@ -846,9 +824,9 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
 
         //activity card
         LinearLayout cardViewActivityCardLayout;
-        ActivityGauge TotalStepsChart;
-        ActivityGauge TotalDistanceChart;
-        ActivityGauge SleepTimeChart;
+        final View stepsRow;
+        final View distanceRow;
+        final View sleepRow;
 
         ViewHolder(View view) {
             super(view);
@@ -877,9 +855,9 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
 
             cardViewActivityCardLayout = view.findViewById(R.id.card_view_activity_card_layout);
 
-            TotalStepsChart = new ActivityGauge(view.findViewById(R.id.device_card_gauge_steps));
-            TotalDistanceChart = new ActivityGauge(view.findViewById(R.id.device_card_gauge_distance));
-            SleepTimeChart = new ActivityGauge(view.findViewById(R.id.device_card_gauge_sleep));
+            stepsRow = view.findViewById(R.id.device_card_gauge_steps);
+            distanceRow = view.findViewById(R.id.device_card_gauge_distance);
+            sleepRow = view.findViewById(R.id.device_card_gauge_sleep);
         }
     }
 
@@ -964,43 +942,38 @@ public class GBDeviceAdapterv2 extends ListAdapter<GBDevice, GBDeviceAdapterv2.V
         double distanceMeters = (distanceCm > 0 ? distanceCm : steps * stepLength) * 0.01;
         String distanceFormatted = FormatUtils.getFormattedDistanceLabel(distanceMeters);
 
-        holder.TotalStepsChart.update(gaugeDrawer, steps, stepGoal, NumberFormat.getInstance().format(steps), context.getString(R.string.steps));
-
-        holder.TotalDistanceChart.update(gaugeDrawer, distanceForChart, distanceGoal, distanceFormatted, context.getString(R.string.distance));
-
-        holder.SleepTimeChart.update(gaugeDrawer, sleep, sleepGoalMinutes, String.format("%1s", getHM(sleep)), context.getString(R.string.prefs_activity_in_device_card_sleep_title));
-
-
         boolean showActivitySteps = GBApplication.getDeviceSpecificSharedPrefs(device.getAddress()).getBoolean(DeviceSettingsPreferenceConst.PREFS_ACTIVITY_IN_DEVICE_CARD_STEPS, true);
         boolean showActivitySleep = GBApplication.getDeviceSpecificSharedPrefs(device.getAddress()).getBoolean(DeviceSettingsPreferenceConst.PREFS_ACTIVITY_IN_DEVICE_CARD_SLEEP, true);
         boolean showActivityDistance = GBApplication.getDeviceSpecificSharedPrefs(device.getAddress()).getBoolean(DeviceSettingsPreferenceConst.PREFS_ACTIVITY_IN_DEVICE_CARD_DISTANCE, true);
 
-        //do the multiple mini-charts for activities in a loop
-        Hashtable<View, Pair<Boolean, Integer>> activitiesStatusMiniCharts = new Hashtable<>();
-        activitiesStatusMiniCharts.put(holder.TotalStepsChart.container, new Pair<>(showActivitySteps && steps > 0, ActivityChartsActivity.getChartsTabIndex("stepsweek", device, context)));
-        activitiesStatusMiniCharts.put(holder.SleepTimeChart.container, new Pair<>(showActivitySleep && sleep > 0, ActivityChartsActivity.getChartsTabIndex("sleep", device, context)));
-        activitiesStatusMiniCharts.put(holder.TotalDistanceChart.container, new Pair<>(showActivityDistance && distanceForChart > 0, ActivityChartsActivity.getChartsTabIndex("activity", device, context)));
-
-        for (Map.Entry<View, Pair<Boolean, Integer>> miniCharts : activitiesStatusMiniCharts.entrySet()) {
-            View miniChart = miniCharts.getKey();
-            final Pair<Boolean, Integer> parameters = miniCharts.getValue();
-            miniChart.setVisibility(parameters.first ? View.VISIBLE : View.GONE);
-            miniChart.setOnClickListener(new View.OnClickListener() {
-                                             @Override
-                                             public void onClick(View v) {
-                                                 Intent startIntent;
-                                                 startIntent = new Intent(context, ActivityChartsActivity.class);
-                                                 startIntent.putExtra(GBDevice.EXTRA_DEVICE, device);
-                                                 startIntent.putExtra(ActivityChartsActivity.EXTRA_FRAGMENT_ID, parameters.second);
-                                                 context.startActivity(startIntent);
-                                             }
-                                         }
-            );
-        }
+        bindMetric(holder.stepsRow, device, "stepsweek", R.drawable.ic_steps, R.string.steps,
+                showActivitySteps ? steps : 0, stepGoal, NumberFormat.getInstance().format(steps));
+        bindMetric(holder.distanceRow, device, "activity", R.drawable.ic_distance, R.string.distance,
+                showActivityDistance ? distanceForChart : 0, distanceGoal, distanceFormatted);
+        bindMetric(holder.sleepRow, device, "sleep", R.drawable.ic_bedtime_on, R.string.prefs_activity_in_device_card_sleep_title,
+                showActivitySleep ? sleep : 0, sleepGoalMinutes, context.getString(R.string.widget_duration_hours_minutes, sleep / 60, sleep % 60));
     }
 
-    private String getHM(long value) {
-        return DateTimeUtils.formatDurationHoursMinutes(value, TimeUnit.MINUTES);
+    private void bindMetric(final View row, final GBDevice device, final String tab, final int icon,
+                            final int label, final int current, final int target, final String value) {
+        row.setVisibility(current > 0 ? View.VISIBLE : View.GONE);
+        if (current <= 0) {
+            return;
+        }
+        ((ImageView) row.findViewById(R.id.metric_icon)).setImageResource(icon);
+        ((TextView) row.findViewById(R.id.metric_name)).setText(label);
+        ((TextView) row.findViewById(R.id.metric_value)).setText(value);
+        final ProgressBar progress = row.findViewById(R.id.metric_progress);
+        progress.setVisibility(target > 0 ? View.VISIBLE : View.GONE);
+        progress.setMax(Math.max(1, target));
+        progress.setProgress(current);
+        row.findViewById(R.id.metric_achieved).setVisibility(target > 0 && current >= target ? View.VISIBLE : View.GONE);
+        row.setOnClickListener(v -> {
+            final Intent intent = new Intent(context, ActivityChartsActivity.class);
+            intent.putExtra(GBDevice.EXTRA_DEVICE, device);
+            intent.putExtra(ActivityChartsActivity.EXTRA_FRAGMENT_ID, ActivityChartsActivity.getChartsTabIndex(tab, device, context));
+            context.startActivity(intent);
+        });
     }
 
     @RequiresApi(api = Build.VERSION_CODES.R)

@@ -69,6 +69,7 @@ public class DevicesFragment extends Fragment implements HeaderShadePage {
     private GBDeviceAdapterv2 mGBDeviceAdapter;
     private RecyclerView deviceListView;
     private FloatingActionButton fab;
+    private View emptyHint;
     List<GBDevice> deviceList;
     private  HashMap<String, DailyTotals> deviceActivityHashMap = new HashMap();
 
@@ -141,6 +142,7 @@ public class DevicesFragment extends Fragment implements HeaderShadePage {
             }
         });
 
+        emptyHint = currentView.findViewById(R.id.devices_empty);
         fab = currentView.findViewById(R.id.fab);
         FloatingActionButtonExtensionsKt.applyAccentColors(fab);
         fab.setOnClickListener(new View.OnClickListener() {
@@ -149,8 +151,6 @@ public class DevicesFragment extends Fragment implements HeaderShadePage {
                 launchDiscoveryActivity();
             }
         });
-
-        showFabIfNecessary();
 
         /* uncomment to enable fixed-swipe to reveal more actions
 
@@ -211,15 +211,13 @@ public class DevicesFragment extends Fragment implements HeaderShadePage {
         startActivity(new Intent(getActivity(), DiscoveryActivityV2.class));
     }
 
-    private void showFabIfNecessary() {
-        if (GBApplication.getPrefs().getBoolean("display_add_device_fab", true)) {
+    private void updateEmptyState() {
+        final boolean empty = mGBDeviceAdapter.getItemCount() == 0;
+        emptyHint.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (empty || GBApplication.getPrefs().getBoolean("display_add_device_fab", true)) {
             fab.show();
         } else {
-            if (deviceManager.getDevices().size() < 1) {
-                fab.show();
-            } else {
-                fab.hide();
-            }
+            fab.hide();
         }
     }
 
@@ -256,12 +254,14 @@ public class DevicesFragment extends Fragment implements HeaderShadePage {
         if (mGBDeviceAdapter != null) {
             mGBDeviceAdapter.rebuildFolders();
             mGBDeviceAdapter.notifyDataSetChanged();
+            updateEmptyState();
         }
     }
 
     public void refreshSingleDevice(final GBDevice device) {
         if (mGBDeviceAdapter != null) {
             mGBDeviceAdapter.refreshSingleDevice(device);
+            updateEmptyState();
         }
     }
 

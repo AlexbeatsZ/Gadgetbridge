@@ -115,6 +115,22 @@ final class XiaomiHeadsetActivator {
         });
     }
 
+    // Let Android handle its voice key, including lock-screen policy. The Google hands-free
+    // activity now rejects direct VOICE_COMMAND intents from third-party applications.
+    static void requestVoiceKey(final Context context, final BooleanSupplier stillNeeded, final Runnable failed) {
+        EXECUTOR.execute(() -> {
+            if (!stillNeeded.getAsBoolean()) {
+                return;
+            }
+            final AudioManager audio = context.getSystemService(AudioManager.class);
+            if (audio == null || audio.getMode() != AudioManager.MODE_NORMAL
+                    || !runAsRoot(context, "exec /system/bin/input keyevent KEYCODE_VOICE_ASSIST\n",
+                    "voice key", stillNeeded)) {
+                MAIN.post(failed);
+            }
+        });
+    }
+
     private static void ensureActiveBlocking(final Context context, final String address, final String reason) {
         final AudioManager audio = context.getSystemService(AudioManager.class);
         if (audio == null || !BluetoothAdapter.checkBluetoothAddress(address)) {
@@ -235,6 +251,11 @@ final class XiaomiHeadsetActivator {
     }
 
     private static boolean runAsRoot(final Context context, @Nullable final String script, final String action) {
+        return runAsRoot(context, script, action, null);
+    }
+
+    private static boolean runAsRoot(final Context context, @Nullable final String script, final String action,
+                                     @Nullable final BooleanSupplier stillNeeded) {
         if (script == null) {
             LOG.warn("Unexpected APK path or address, cannot {} the watch call device", action);
             return false;
@@ -248,6 +269,10 @@ final class XiaomiHeadsetActivator {
         }
         try {
             try (OutputStream stdin = process.getOutputStream()) {
+                // su may have taken time to start while the wearer cancelled the request.
+                if (stillNeeded != null && !stillNeeded.getAsBoolean()) {
+                    return false;
+                }
                 stdin.write(script.getBytes(StandardCharsets.UTF_8));
             }
             // the helper prints a line or a stack trace, far less than the pipe buffer, so read after it exited

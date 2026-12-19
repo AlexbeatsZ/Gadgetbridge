@@ -2,6 +2,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="application_name_generic">Gadgetbridge</string>
     <string name="title_activity_controlcenter_generic">Gadgetbridge</string>
+    <string name="devices_empty_hint">尚未配对设备，点按右下角的 + 添加设备。</string>
+    <string name="device_action_sync">同步</string>
+    <string name="device_action_find">查找</string>
     <string name="action_settings">设置</string>
     <string name="action_debug">调试</string>
     <string name="action_quit">退出</string>
@@ -6005,5 +6008,6 @@
     <string name="pref_xiaomi_voice_assistant_handoff_summary">唤醒手表语音助手时改为启动手机的默认助手，并把手表收到的语音作为它的麦克风。需要在 LSPosed 中为 Google 应用启用手环模块</string>
     <string name="pref_xiaomi_voice_assistant_playback_title">用手表播放助手回答</string>
     <string name="pref_xiaomi_voice_assistant_playback_summary">手表停止收音后，使用手表扬声器播放 Gemini 的语音回答</string>
+    <string name="xiaomi_voice_assistant_not_listening">手机助手未开始收音，请检查手机上的助手后重试。</string>
     <string name="xiaomi_voice_assistant_no_visible_response">手机助手未返回可显示的内容，请在手机上查看操作结果。</string>
 </resources>
